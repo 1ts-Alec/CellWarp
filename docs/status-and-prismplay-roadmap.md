@@ -47,7 +47,7 @@ Run-to-run variance on this shared desktop GPU is large (e.g. `cellular-typical`
 - **Host (`cellwarp-host` + `cellwarp-session`):** **~95 %** — ready for PrismPlay. Remaining: AV1 (hardware pending), direct scanout, real-game Tier B validation, Phase 6 §3 X11 keyboard focus (unverified).
 - **Client Core + FFI:** **~98 %** — audio FFI and the `.xcframework` script are done; `cw_session_send_hid` (touch/keyboard) still open.
 - **Linux Reference Client:** **~90 %** — pairing/apps/resume/refresh added; `--hid` forwarding and async decode still open.
-- **PrismPlay iOS Frontend:** **~0 %**.
+- **PrismPlay iOS Frontend:** **first pass in** (2026-11-30): `PrismPlay/Packages/PrismCellWarp` (Swift wrapper over `CellWarpFFI.xcframework`: Keychain identity, PIN pairing, app list + covers, VideoToolbox decode with chain-clean skip + per-frame ACK, Opus via `AudioConverter`, 250 Hz input, NWPathMonitor rebind) plus app wiring (`LaunchTarget.cellwarp`, Settings → CellWarp PC, `CellWarpStreamView`). Full app builds for the iOS Simulator; a live test in the Simulator paired with the real host over LAN, listed 20 apps, fetched a cover, negotiated audio and decoded 415 frames in 6 s at 1560×720 with 0 decode errors. Not yet done: Metal 120 Hz warp renderer (streams with warp off), trackpad/keyboard (`cw_session_send_hid`), on-device test, real-game run.
 
 ---
 
