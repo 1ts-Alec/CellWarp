@@ -447,7 +447,24 @@ pub struct ScreamCongestionController {
     rtt_ms: u64,
     /// Queue delay when the last reduction was applied.
     qdelay_at_throttle_us: f64,
+    /// Link capacity measured by the client (its receive rate) while a queue
+    /// was standing, and when. Under a queue the receive rate *is* the
+    /// bottleneck rate.
+    capacity_kbps: f64,
+    capacity_at_ms: Option<u64>,
+    /// Effective bitrate floor: `min_bitrate_kbps`, lowered toward a fresh
+    /// capacity measurement when the link is slower than that floor.
+    floor_kbps: u32,
 }
+
+/// How long a capacity measurement may lower the bitrate floor.
+const CAPACITY_HINT_TTL_MS: u64 = 10_000;
+/// Absolute lowest rate when the link can't carry `min_bitrate_kbps`.
+const DRAIN_FLOOR_KBPS: u32 = 200;
+/// Queue delay beyond which the backlog is mostly stale burst that only
+/// drains at (capacity - send rate): send far below capacity until it clears.
+/// Trading ~1.5 s of low frame rate for 4-5 s of one-second input lag.
+const DEEP_QUEUE_US: f64 = 400_000.0;
 
 /// Time constant of [`ScreamCongestionController::qdelay_slow_us`].
 const QDELAY_SLOW_TAU_S: f64 = 1.0;
@@ -476,7 +493,35 @@ impl ScreamCongestionController {
             qdelay_slow_us: 0.0,
             rtt_ms: 100,
             qdelay_at_throttle_us: 0.0,
+            capacity_kbps: 0.0,
+            capacity_at_ms: None,
+            floor_kbps: config.min_bitrate_kbps,
         }
+    }
+
+    /// Bitrate floor right now (see `floor_kbps`).
+    pub fn floor_kbps(&self) -> u32 {
+        self.floor_kbps
+    }
+
+    /// While a queue stands, the floor sits at 70% of the measured link so the
+    /// backlog drains (35% when it is deep); afterwards at 85% (never above
+    /// `min_bitrate_kbps`).
+    fn update_floor(&mut self, now_ms: u64, queue_standing: bool, deep_queue: bool) {
+        let min = self.config.min_bitrate_kbps;
+        self.floor_kbps = match self.capacity_at_ms {
+            Some(t) if now_ms.saturating_sub(t) < CAPACITY_HINT_TTL_MS && self.capacity_kbps > 0.0 => {
+                let share = if deep_queue {
+                    0.35
+                } else if queue_standing {
+                    0.70
+                } else {
+                    0.85
+                };
+                ((self.capacity_kbps * share) as u32).clamp(DRAIN_FLOOR_KBPS.min(min), min)
+            }
+            _ => min,
+        };
     }
 
     /// Feed the transport's smoothed RTT. Rate reductions are applied at most
@@ -489,9 +534,8 @@ impl ScreamCongestionController {
     }
 
     pub fn current_decision(&self, fec_overhead_ratio: f32) -> ScreamDecision {
-        let total = (self.target_total_kbps.round() as u32)
-            .clamp(self.config.min_bitrate_kbps, self.config.max_bitrate_kbps);
-        let media = compute_media_bitrate(total, self.config.min_bitrate_kbps, fec_overhead_ratio);
+        let total = (self.target_total_kbps.round() as u32).clamp(self.floor_kbps, self.config.max_bitrate_kbps);
+        let media = compute_media_bitrate(total, self.floor_kbps, fec_overhead_ratio);
         let audio = if total < 1_300 {
             32
         } else if total < 2_400 {
@@ -537,6 +581,23 @@ impl ScreamCongestionController {
         let trend_throttle = trend > trend_thresh && qdelay > target_qd * 0.45;
         let severe_unrecovered_loss = fb.loss_permille.get() > 150 && qdelay > target_qd * 0.6;
 
+        // A standing queue means the client's receive rate is the link rate.
+        let rx_kbps = f64::from(fb.rx_bitrate_kbps.get());
+        let standing_queue = qdelay > target_qd * 2.0;
+        if standing_queue && rx_kbps > 0.0 {
+            self.capacity_kbps = rx_kbps;
+            self.capacity_at_ms = Some(now_ms);
+        }
+        let deep_queue = qdelay > DEEP_QUEUE_US;
+        self.update_floor(now_ms, standing_queue, deep_queue);
+        let floor = f64::from(self.floor_kbps);
+        // Severe queue (a capacity crash): stepping down 45% per RTT lets
+        // several RTTs of excess pile up (seen as 1-1.7 s standing queues on
+        // `cellular-swing`). Jump straight below the measured capacity
+        // instead, far enough under it that the backlog actually drains.
+        let crash = qdelay > (target_qd * 4.0).max(100_000.0) && rx_kbps > 0.0;
+        let crash_share = if deep_queue { 0.35 } else { 0.70 };
+
         if qd_excess > 0.0 || trend_throttle || severe_unrecovered_loss {
             let severity = qd_excess.max(0.0) * 0.55 + trend_excess.max(0.0) * 0.35;
             let backoff_frac = (0.12 + severity * 0.35).clamp(0.05, 0.45);
@@ -555,10 +616,20 @@ impl ScreamCongestionController {
             let growing = qdelay > self.qdelay_at_throttle_us * 1.5 + 5_000.0;
             if !in_window || growing {
                 let step = 1.0 - backoff_frac.min(0.45);
-                self.target_total_kbps = (self.target_total_kbps * step)
-                    .clamp(f64::from(self.config.min_bitrate_kbps), f64::from(self.config.max_bitrate_kbps));
+                let mut next = self.target_total_kbps * step;
+                if crash {
+                    next = next.min(rx_kbps * crash_share);
+                }
+                self.target_total_kbps = next.clamp(floor, f64::from(self.config.max_bitrate_kbps));
                 self.last_throttle_ms = Some(now_ms);
                 self.qdelay_at_throttle_us = qdelay;
+            } else if crash {
+                // Inside the window but already far above the link: still snap
+                // down to the measured capacity (never up).
+                self.target_total_kbps = self
+                    .target_total_kbps
+                    .min(rx_kbps * crash_share)
+                    .clamp(floor, f64::from(self.config.max_bitrate_kbps));
             }
         } else {
             // Link is clean (`qdelay` below target and trend flat/draining).
@@ -578,7 +649,7 @@ impl ScreamCongestionController {
                 500.0
             };
             self.target_total_kbps = (self.target_total_kbps + ramp_kbps_per_sec * dt_s)
-                .clamp(f64::from(self.config.min_bitrate_kbps), f64::from(self.config.max_bitrate_kbps));
+                .clamp(floor, f64::from(self.config.max_bitrate_kbps));
         }
 
         if self.config.enable_dynamic_fps {
@@ -670,7 +741,7 @@ fn compute_media_bitrate(total_kbps: u32, min_kbps: u32, fec_overhead_ratio: f32
     // Include ~7% QUIC/UDP/CellWarp slice header overhead so total wire rate stays under `total_kbps`.
     let denom = 1.0 + fec_overhead_ratio.max(0.0) + 0.07;
     let media = ((total_kbps as f32) / denom).round() as u32;
-    media.clamp(min_kbps / 2 + 200, total_kbps)
+    media.clamp((min_kbps / 2 + 200).min(total_kbps), total_kbps)
 }
 
 #[inline]
@@ -942,5 +1013,37 @@ mod tests {
         }
         let kbps = cc.current_decision(0.0).total_pacing_kbps;
         assert!(kbps <= 1_200, "rate after 1 s of crash: {kbps} kbps");
+    }
+
+    #[test]
+    fn capacity_crash_snaps_below_measured_rate_and_lowers_floor() {
+        // Streaming at ~5 Mbps when the link drops to 1.2 Mbps with a 900 kbps floor.
+        let mut cc = ScreamCongestionController::new(ScreamConfig {
+            initial_bitrate_kbps: 5_000,
+            ..ScreamConfig::default()
+        });
+        cc.set_rtt_ms(140);
+        let fb = |qd: u32, rx: u32| UplinkNetworkFeedbackDatagram::new(1, 1, qd, 200_000, rx, 0, 0, 0);
+        // First feedback that shows the queue: one step lands under the link
+        // instead of 45% per RTT.
+        let d = cc.on_feedback(&fb(180_000, 1_150), 0.0, 1_000);
+        assert!(d.total_pacing_kbps <= 810, "{d:?}");
+        assert!(cc.floor_kbps() < 900, "floor should drop below the link while draining");
+        // Queue past 400 ms a moment later (burst backlog): drain hard.
+        let d = cc.on_feedback(&fb(450_000, 1_150), 0.0, 1_025);
+        assert!(d.total_pacing_kbps <= 410, "{d:?}");
+        // Drained: the floor relaxes back to min(85% of link, 900) and the
+        // rate ramps from there, still well under the 1.15 Mbps link.
+        let d = cc.on_feedback(&fb(5_000, 780), 0.0, 3_000);
+        assert_eq!(cc.floor_kbps(), 900);
+        assert!(d.total_pacing_kbps < 1_150, "{d:?}");
+        // A link slower than the configured floor keeps the floor under it.
+        cc.on_feedback(&fb(300_000, 600), 0.0, 3_500);
+        assert!(cc.floor_kbps() <= 420, "{}", cc.floor_kbps());
+        cc.on_feedback(&fb(5_000, 600), 0.0, 6_000);
+        assert_eq!(cc.floor_kbps(), 510);
+        // Long after the measurement, the configured floor applies again.
+        cc.on_feedback(&fb(5_000, 2_000), 0.0, 14_000);
+        assert_eq!(cc.floor_kbps(), 900);
     }
 }

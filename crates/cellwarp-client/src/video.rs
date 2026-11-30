@@ -14,6 +14,8 @@ use cellwarp_protocol::wire::{
 /// absorbs repeats within one RTT, and since protocol v2 a request usually costs
 /// only a small recovery P-frame, so this can be much shorter than an IDR cooldown.
 const RECOVERY_REQUEST_COOLDOWN_MS: u64 = 200;
+/// Upper bound for the adaptive re-request spacing.
+const RECOVERY_REQUEST_COOLDOWN_MAX_MS: u64 = 1_000;
 /// Recently emitted frames whose chain state `build_feedback` can look up.
 const CLEAN_HISTORY: usize = 32;
 use thiserror::Error;
@@ -140,6 +142,12 @@ pub struct FrameReassembler {
     seen_idr: bool,
     idr_needed: bool,
     last_idr_req_ms: Option<u64>,
+    /// When the current loss episode's first recovery request went out.
+    recovery_episode_start_ms: Option<u64>,
+    /// Smoothed request→recovery latency (ms; 0 = not measured yet). On a slow
+    /// link a keyframe takes far longer than one RTT to arrive, and re-asking
+    /// before it lands only makes the host send another one.
+    recovery_latency_ewma_ms: f64,
     /// Reference chain intact through `last_frame_id`.
     chain_clean: bool,
     /// `(frame_id, chain_clean)` of recently emitted frames.
@@ -168,6 +176,8 @@ impl FrameReassembler {
             seen_idr: false,
             idr_needed: false,
             last_idr_req_ms: None,
+            recovery_episode_start_ms: None,
+            recovery_latency_ewma_ms: 0.0,
             chain_clean: false,
             clean_history: std::collections::VecDeque::with_capacity(CLEAN_HISTORY),
             last_now_us: None,
@@ -226,15 +236,36 @@ impl FrameReassembler {
             .build_network_feedback(self.fec_observed_active);
         let now_ms = self.unwrapped_us / 1_000;
         if self.idr_needed {
+            let cooldown = self.recovery_request_cooldown_ms();
             let cooldown_ok = self
                 .last_idr_req_ms
-                .is_none_or(|prev| now_ms.saturating_sub(prev) >= RECOVERY_REQUEST_COOLDOWN_MS);
-            if cooldown_ok {
+                .is_none_or(|prev| now_ms.saturating_sub(prev) >= cooldown);
+            if cooldown_ok && !self.recovery_frame_arriving() {
                 fb.flags |= FEEDBACK_NET_FLAG_REQUEST_IDR;
                 self.last_idr_req_ms = Some(now_ms);
+                self.recovery_episode_start_ms.get_or_insert(now_ms);
             }
         }
         fb
+    }
+
+    /// Re-request spacing: the measured time a recovery takes to land (plus
+    /// margin), never below the fixed minimum.
+    pub fn recovery_request_cooldown_ms(&self) -> u64 {
+        if self.recovery_latency_ewma_ms <= 0.0 {
+            return RECOVERY_REQUEST_COOLDOWN_MS;
+        }
+        ((self.recovery_latency_ewma_ms * 1.25) as u64)
+            .clamp(RECOVERY_REQUEST_COOLDOWN_MS, RECOVERY_REQUEST_COOLDOWN_MAX_MS)
+    }
+
+    /// Slices of an IDR / recovery frame newer than the last completed frame
+    /// are already arriving: the answer is on its way, don't ask again.
+    fn recovery_frame_arriving(&self) -> bool {
+        self.in_flight.iter().any(|f| {
+            (f.flags & (VIDEO_FLAG_IDR | VIDEO_FLAG_RECOVERY)) != 0
+                && self.last_frame_id.is_none_or(|last| seq_is_newer(f.frame_id, last))
+        })
     }
 
     fn record_abandoned_frame(&mut self, abandoned_id: u32) {
@@ -440,6 +471,14 @@ impl FrameReassembler {
             }
             self.idr_needed = false;
             self.last_idr_req_ms = None;
+            if let Some(start) = self.recovery_episode_start_ms.take() {
+                let latency = (self.unwrapped_us / 1_000).saturating_sub(start) as f64;
+                self.recovery_latency_ewma_ms = if self.recovery_latency_ewma_ms <= 0.0 {
+                    latency
+                } else {
+                    0.7 * self.recovery_latency_ewma_ms + 0.3 * latency
+                };
+            }
         } else if !self.seen_idr {
             // Missed the initial IDR (e.g. Frame 0 dropped on cellular startup):
             // request an immediate recovery IDR instead of discarding P-frames until a later drop.
@@ -657,5 +696,26 @@ mod tests {
         r.note_decode_error();
         assert!(!r.frame_chain_clean(6));
         assert!(!r.push_slice(&mk_hdr(7, 0, 1, 0), b"P", 700).unwrap().chain_clean);
+    }
+
+    #[test]
+    fn recovery_requests_wait_for_arriving_keyframe_and_learn_latency() {
+        let mut r = FrameReassembler::default();
+        let t0 = 1_000_000u32;
+        assert!(r.push_slice(&mk_hdr(0, 0, 1, VIDEO_FLAG_IDR), b"I", t0).is_some());
+        // Frame 1 lost; frame 2 completes dirty and the first request goes out.
+        assert!(!r.push_slice(&mk_hdr(2, 0, 1, 0), b"P", t0 + 33_000).unwrap().chain_clean);
+        assert_ne!(r.build_network_feedback().flags & FEEDBACK_NET_FLAG_REQUEST_IDR, 0);
+        assert_eq!(r.recovery_request_cooldown_ms(), RECOVERY_REQUEST_COOLDOWN_MS);
+
+        // 300 ms later the first slice of a 3-slice IDR has arrived: don't ask again.
+        assert!(r.push_slice(&mk_hdr(3, 0, 3, VIDEO_FLAG_IDR), b"I0", t0 + 333_000).is_none());
+        assert_eq!(r.build_network_feedback().flags & FEEDBACK_NET_FLAG_REQUEST_IDR, 0);
+
+        // It completes ~480 ms after the request: the cooldown learns that.
+        assert!(r.push_slice(&mk_hdr(3, 1, 3, VIDEO_FLAG_IDR), b"I1", t0 + 420_000).is_none());
+        assert!(r.push_slice(&mk_hdr(3, 2, 3, VIDEO_FLAG_IDR), b"I2", t0 + 513_000).unwrap().chain_clean);
+        let cd = r.recovery_request_cooldown_ms();
+        assert!((560..=640).contains(&cd), "cooldown {cd}");
     }
 }

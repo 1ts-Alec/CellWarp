@@ -37,6 +37,38 @@ fn cqp_target_frame_bytes(bitrate_kbps: u32, fps: u16) -> f64 {
     (f64::from(bitrate_kbps) * 1000.0) / (8.0 * f64::from(fps.max(1)))
 }
 
+/// Byte budget for one IDR: ~150 ms of the current link rate (floor 6 KB).
+/// A keyframe much bigger than this floods a weak link, the burst causes new
+/// losses, and the client asks for yet another keyframe.
+fn idr_budget_bytes(bitrate_kbps: u32) -> f64 {
+    (f64::from(bitrate_kbps) * 1000.0 / 8.0 * 0.150).max(6_000.0)
+}
+
+/// QP offset of IDRs over the P-frame QP, learned from the last IDR's size vs
+/// [`idr_budget_bytes`] (x265-style: +6 QP ≈ half the bits).
+fn next_idr_qp_extra(extra: f64, idr_bytes: usize, bitrate_kbps: u32) -> f64 {
+    learn_qp_extra(extra, idr_bytes, bitrate_kbps, IDR_QP_EXTRA_MIN, IDR_QP_EXTRA_MAX)
+}
+
+/// Same for recovery P-frames: they reference an older anchor, so on moving
+/// content they can approach IDR size and flood a weak link just the same.
+fn next_recovery_qp_extra(extra: f64, bytes: usize, bitrate_kbps: u32) -> f64 {
+    learn_qp_extra(extra, bytes, bitrate_kbps, RECOVERY_QP_EXTRA_MIN, RECOVERY_QP_EXTRA_MAX)
+}
+
+fn learn_qp_extra(extra: f64, bytes: usize, bitrate_kbps: u32, min: f64, max: f64) -> f64 {
+    let err = 6.0 * (bytes as f64 / idr_budget_bytes(bitrate_kbps)).log2();
+    // Grow fast; relax slowly so one small frame (static scene) doesn't undo
+    // the learning.
+    let step = if err > 0.0 { err * 0.8 } else { err * 0.3 };
+    (extra + step.clamp(-2.0, 8.0)).clamp(min, max)
+}
+
+const IDR_QP_EXTRA_MIN: f64 = 4.0;
+const IDR_QP_EXTRA_MAX: f64 = 16.0;
+const RECOVERY_QP_EXTRA_MIN: f64 = 0.0;
+const RECOVERY_QP_EXTRA_MAX: f64 = 12.0;
+
 /// Seed software CQP estimation near the expected Mesa VCN HEVC QP curve.
 fn cqp_initial_qp(coded_width: u16, coded_height: u16, bitrate_kbps: u32, fps: u16) -> f64 {
     let area_scale = (f64::from(coded_width) * f64::from(coded_height)) / (1280.0 * 720.0);
@@ -377,6 +409,10 @@ pub struct VaapiHevcEncoder {
     rir_step: u16,
     seq_dirty: bool,
     current_qp: f64,
+    /// Learned IDR QP offset over `current_qp` (see [`next_idr_qp_extra`]).
+    idr_qp_extra: f64,
+    /// Learned recovery-frame QP offset over `current_qp`.
+    recovery_qp_extra: f64,
 }
 
 unsafe impl Send for VaapiHevcEncoder {}
@@ -610,6 +646,8 @@ impl VaapiHevcEncoder {
             rir_step: 0,
             seq_dirty: false,
             current_qp: cqp_initial_qp(coded_width, coded_height, config.bitrate_kbps, config.fps),
+            idr_qp_extra: IDR_QP_EXTRA_MIN,
+            recovery_qp_extra: RECOVERY_QP_EXTRA_MIN,
         })
     }
 
@@ -850,6 +888,10 @@ impl VideoEncoder for VaapiHevcEncoder {
         self.refs.set_ack_latency_frames(frames);
     }
 
+    fn can_recover_cheaply(&self) -> bool {
+        self.refs.has_usable_anchor()
+    }
+
     fn encode_dmabuf(
         &mut self,
         frame: &DmaBufFrame,
@@ -955,7 +997,9 @@ impl VideoEncoder for VaapiHevcEncoder {
 
             let base_qp = self.current_qp.round() as i32;
             let frame_qp = if is_idr {
-                (base_qp + 4).clamp(24, 51)
+                (base_qp + self.idr_qp_extra.round() as i32).clamp(24, 51)
+            } else if plan.is_recovery {
+                (base_qp + self.recovery_qp_extra.round() as i32).clamp(16, 51)
             } else {
                 base_qp.clamp(16, 51)
             };
@@ -1163,6 +1207,13 @@ impl VideoEncoder for VaapiHevcEncoder {
         self.refs.commit(&plan, frame_id);
         // Recovery frames reference an older anchor, so their size says little
         // about steady-state QP; keep them out of the CQP feedback loop.
+        if is_idr && self.frame_idx > 0 {
+            self.idr_qp_extra = next_idr_qp_extra(self.idr_qp_extra, data.len(), self.config.bitrate_kbps);
+        }
+        if plan.is_recovery {
+            self.recovery_qp_extra =
+                next_recovery_qp_extra(self.recovery_qp_extra, data.len(), self.config.bitrate_kbps);
+        }
         if !is_idr && !plan.is_recovery && data.len() >= 400 {
             let target_bytes = cqp_target_frame_bytes(self.config.bitrate_kbps, self.config.fps);
             let err_qp = 6.0 * ((data.len() as f64) / target_bytes.max(512.0)).log2();
@@ -1710,5 +1761,26 @@ impl Drop for GbmInteractiveSceneSource {
             }
             gbm_device_destroy(self.gbm);
         }
+    }
+}
+
+#[cfg(test)]
+mod idr_budget_tests {
+    use super::*;
+
+    #[test]
+    fn idr_qp_extra_learns_toward_budget() {
+        // 1 Mbps -> ~18.75 KB budget. A 46 KB IDR pushes the offset up hard.
+        let up = next_idr_qp_extra(4.0, 46_000, 1_000);
+        assert!(up > 9.0 && up <= 12.0, "{up}");
+        // A tiny IDR relaxes it slowly, never below the floor.
+        let down = next_idr_qp_extra(up, 4_000, 1_000);
+        assert!(down < up && down >= up - 2.0, "{down}");
+        assert_eq!(next_idr_qp_extra(4.0, 100, 50_000), IDR_QP_EXTRA_MIN);
+        assert_eq!(next_idr_qp_extra(15.0, 500_000, 500), IDR_QP_EXTRA_MAX);
+        // 40 KB recovery frame at 1.2 Mbit (22.5 KB budget) raises its offset.
+        let r = next_recovery_qp_extra(0.0, 40_000, 1_200);
+        assert!(r > 3.0 && r < 5.0, "{r}");
+        assert_eq!(next_recovery_qp_extra(0.0, 2_000, 1_200), RECOVERY_QP_EXTRA_MIN);
     }
 }

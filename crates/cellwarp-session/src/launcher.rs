@@ -452,6 +452,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let escaped: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        // `$!` is known before the child has called setsid(); under load the
+        // group kill can otherwise land first. Wait until it leads its session.
+        let in_own_session = || {
+            let stat = std::fs::read_to_string(format!("/proc/{escaped}/stat")).unwrap_or_default();
+            let after_comm = stat.rsplit_once(')').map(|(_, rest)| rest).unwrap_or("");
+            after_comm.split_whitespace().nth(3) == Some(escaped.to_string().as_str())
+        };
+        while !in_own_session() {
+            assert!(Instant::now() < deadline, "child never entered its own session");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(runtime.marked_processes().contains(&escaped), "marker must be inherited");
         game.terminate(Duration::from_millis(300));
         assert!(unsafe { libc::kill(escaped as i32, 0) } == 0, "group kill cannot reach a setsid child");

@@ -88,6 +88,12 @@ pub trait VideoEncoder: Send {
     /// feedback cadence) so anchor candidates are spaced to survive it.
     fn set_ack_latency_frames(&mut self, _frames: u32) {}
 
+    /// A recovery request could be answered right now with a small P-frame
+    /// (a client-confirmed anchor is retained) instead of an IDR.
+    fn can_recover_cheaply(&self) -> bool {
+        false
+    }
+
     /// Dynamically adjust target bitrate (kbps) for Phase 3 congestion control.
     fn set_bitrate_kbps(&mut self, bitrate_kbps: u32) -> Result<(), EncodeError>;
 

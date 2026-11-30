@@ -1,0 +1,10 @@
+{
+  "profile": "cellular-edge",
+  "expected_rtt_ms": 200.0,
+  "measured_rtt_ms": 224.152,
+  "expected_loss_pct": 5.0,
+  "measured_loss_pct": 0.0,
+  "bandwidth_cap_kbps": 1200,
+  "ok": true,
+  "details": "verified: qdisc tbf 1: root refcnt 17 rate 1200Kbit burst 2Kb lat 150ms ;qdisc netem 10: parent 1:1 limit 1000 delay 100ms  15ms loss 5% reorder 1% 50% seed 7004759172158157878 gap 1; | qdisc netem 800f: root refcnt 17 limit 1000 delay 100ms  15ms 25% seed 16459311994816176108;"
+}

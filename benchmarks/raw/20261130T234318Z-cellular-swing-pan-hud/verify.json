@@ -1,0 +1,10 @@
+{
+  "profile": "cellular-swing",
+  "expected_rtt_ms": 120.0,
+  "measured_rtt_ms": 128.918,
+  "expected_loss_pct": 2.0,
+  "measured_loss_pct": 5.0,
+  "bandwidth_cap_kbps": 8000,
+  "ok": true,
+  "details": "verified: qdisc tbf 1: root refcnt 17 rate 8Mbit burst 4Kb lat 120ms ;qdisc netem 10: parent 1:1 limit 1000 delay 60ms  10ms loss 2% seed 11775200430064338449; | qdisc netem 8016: root refcnt 17 limit 1000 delay 60ms  10ms 25% seed 6376333802237464999;"
+}

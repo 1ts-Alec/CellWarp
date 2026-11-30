@@ -167,6 +167,15 @@ impl HostAdaptationShared {
     }
 }
 
+/// How long an IDR of `bytes` takes to reach the client: its send time at
+/// `bitrate_kbps` (paced at that rate), one RTT, and a margin for the client's
+/// reassembly and feedback cadence. Bounded to [150 ms, 1.5 s].
+pub(crate) fn keyframe_flight_time(bytes: usize, bitrate_kbps: u32, rtt: Duration) -> Duration {
+    let send_ms = (bytes as f64 * 8.0) / f64::from(bitrate_kbps.max(200));
+    let total = Duration::from_secs_f64(send_ms / 1000.0) + rtt + Duration::from_millis(50);
+    total.clamp(Duration::from_millis(150), Duration::from_millis(1500))
+}
+
 /// Immediately slice an [`EncodedFrame`] into MTU-safe [`DownlinkVideoSliceHeader`]
 /// datagrams and transmit them (used directly by unit/Phase-2 latency benchmarks).
 pub fn slice_and_send_frame(
@@ -404,6 +413,20 @@ impl VideoPipelineHandle {
                 let mut hud_scratch = Vec::with_capacity(256);
                 let mut ack_scratch: Vec<u32> = Vec::with_capacity(64);
                 let mut last_latency_hint: Option<Instant> = None;
+                // While an IDR is still travelling (RTT + its send time at the
+                // current rate) another one can't help: requests in that window
+                // come from the same loss, or from the IDR burst itself.
+                let mut keyframe_in_flight_until: Option<Instant> = None;
+                let mut suppressed_recoveries: u64 = 0;
+                // Bits encoded beyond the media target (leaky bucket). Hardware
+                // CQP can't shrink frames below what its QP ceiling yields, so on
+                // a slow link the encoder can overshoot a low target by 50%; that
+                // excess is a standing network queue (seen as 1-1.6 s on
+                // `cellular-swing`). Skipping frames keeps the target binding.
+                let mut rate_debt_bits: f64 = 0.0;
+                let mut last_budget_at: Option<Instant> = None;
+                let mut rate_skipped: u64 = 0;
+                let mut last_skip_log = Instant::now();
 
                 'enc_loop: loop {
                     let target_fps = adaptation.target_fps.load(Ordering::Relaxed).max(1);
@@ -448,6 +471,38 @@ impl VideoPipelineHandle {
                             applied_bitrate = desired_bitrate;
                             applied_fps = desired_fps;
                         }
+                    }
+
+                    let now = Instant::now();
+                    let frame_budget_bits = f64::from(desired_bitrate.max(100)) * 1000.0 / f64::from(desired_fps);
+                    if let Some(prev) = last_budget_at {
+                        let credit = f64::from(desired_bitrate.max(100)) * 1000.0 * now.duration_since(prev).as_secs_f64();
+                        // Bank at most one frame of unused budget.
+                        rate_debt_bits = (rate_debt_bits - credit).max(-frame_budget_bits);
+                    }
+                    last_budget_at = Some(now);
+                    // Only a hard IDR need bypasses the budget: a recovery request
+                    // can wait one frame slot, but under steady loss one is nearly
+                    // always pending and exempting it disables the budget entirely.
+                    let refresh_pending = idr_requested.load(Ordering::Acquire);
+                    let geometry_change = frame.width != u32::from(encoder.config().width)
+                        || frame.height != u32::from(encoder.config().height);
+                    let skip_threshold = (frame_budget_bits * 1.5)
+                        .max(f64::from(desired_bitrate.max(100)) * 1000.0 * 0.120);
+                    if !refresh_pending && !geometry_change && rate_debt_bits > skip_threshold {
+                        rate_skipped += 1;
+                        drop(frame);
+                        continue 'enc_loop;
+                    }
+                    if rate_skipped > 0 && last_skip_log.elapsed() >= Duration::from_secs(2) {
+                        info!(
+                            skipped = rate_skipped,
+                            media_kbps = desired_bitrate,
+                            fps = desired_fps,
+                            "skipped frames to hold the encoder to the link rate"
+                        );
+                        rate_skipped = 0;
+                        last_skip_log = Instant::now();
                     }
 
                     // Phase 5: a virtual-output resize changes the frame geometry.
@@ -508,7 +563,14 @@ impl VideoPipelineHandle {
                         adaptation.recovery_requested.store(false, Ordering::Release);
                         RefreshRequest::Idr
                     } else if adaptation.recovery_requested.swap(false, Ordering::AcqRel) {
-                        RefreshRequest::Recover
+                        if !encoder.can_recover_cheaply()
+                            && keyframe_in_flight_until.is_some_and(|t| Instant::now() < t)
+                        {
+                            suppressed_recoveries += 1;
+                            RefreshRequest::None
+                        } else {
+                            RefreshRequest::Recover
+                        }
                     } else {
                         RefreshRequest::None
                     };
@@ -536,7 +598,24 @@ impl VideoPipelineHandle {
                                 adaptation.recovery_frames.fetch_add(1, Ordering::Relaxed);
                                 info!(frame_id, bytes = encoded.data.len(), "sent ACK-anchored recovery frame");
                             } else if encoded.is_idr && refresh == RefreshRequest::Recover {
-                                info!(frame_id, bytes = encoded.data.len(), "recovery requested but no confirmed anchor; sent IDR");
+                                info!(
+                                    frame_id,
+                                    bytes = encoded.data.len(),
+                                    suppressed_since_last = suppressed_recoveries,
+                                    "recovery requested but no confirmed anchor; sent IDR"
+                                );
+                                suppressed_recoveries = 0;
+                            }
+                            rate_debt_bits += encoded.data.len() as f64 * 8.0;
+                            if encoded.is_idr {
+                                keyframe_in_flight_until = Some(
+                                    Instant::now()
+                                        + keyframe_flight_time(
+                                            encoded.data.len(),
+                                            encoder.config().bitrate_kbps,
+                                            conn.rtt(),
+                                        ),
+                                );
                             }
                             stats_frames += 1;
                             if let Some(ref pacer) = pacer {
@@ -929,4 +1008,20 @@ pub fn spawn_interactive_pattern_producer(
             }
         })?;
     Ok(handle)
+}
+
+#[cfg(test)]
+mod keyframe_flight_tests {
+    use super::keyframe_flight_time;
+    use std::time::Duration;
+
+    #[test]
+    fn keyframe_flight_time_covers_send_time_and_rtt() {
+        // 18 KB at 1 Mbps = 144 ms + 80 ms RTT + 50 ms margin.
+        assert_eq!(keyframe_flight_time(18_000, 1_000, Duration::from_millis(80)).as_millis(), 274);
+        // Fast link: floor of 150 ms.
+        assert_eq!(keyframe_flight_time(20_000, 50_000, Duration::from_millis(10)).as_millis(), 150);
+        // Huge IDR on a crawl: capped.
+        assert_eq!(keyframe_flight_time(200_000, 300, Duration::from_millis(200)).as_millis(), 1500);
+    }
 }
