@@ -22,6 +22,7 @@ Operator-facing docs: [`host-daemon.md`](host-daemon.md).
 | **Clean-chain flag** | skip decoding frames with `CwEncodedFrame.chain_clean == false` (§6) |
 | **Panel shape + refresh** | `cw_session_offer_virtual_output(…)` with a size in the **phone's own aspect ratio** (§2a) and 120000 mHz on ProMotion |
 | **Async events** | poll `cw_session_poll_event` on a background thread |
+| **Audio** | `cw_session_negotiate_audio` → `cw_audio_buffer_*` → decode Opus with `AVAudioConverter` (§5a) |
 
 `PROTOCOL_VERSION` is now `2`. Clients accept any host ≥ 1; v2 features
 require `CwNegotiatedSession.protocol_version >= 2`.
@@ -40,8 +41,10 @@ require `CwNegotiatedSession.protocol_version >= 2`.
   (`https://<pc>:47991`) or `cellwarp-host pair`.
 * App ids are slugs like `forza-horizon-6`; always take them from
   `cw_session_list_apps`, never hard-code.
-* **Not available yet from the FFI: audio** (host streams it; the client
-  bindings are roadmap §3A item 2) and the iOS build script (§3A item 3).
+* Build the library for Xcode with `scripts/build_ios_xcframework.sh` (on the
+  Mac; needs rustup targets `aarch64-apple-ios` + `aarch64-apple-ios-sim`) →
+  `dist/CellWarpFFI.xcframework` (static lib + `cellwarp_ffi.h` + module map,
+  `import CellWarpFFI` in Swift).
 
 ---
 
@@ -177,7 +180,7 @@ useful for an on-screen stats overlay; no action required.
 | leading byte | handler |
 |---|---|
 | `0x02` video slice | `cw_core_push_video_slice` → `CwEncodedFrame` → VideoToolbox |
-| `0x04` audio | (audio FFI still to add — roadmap §3A) |
+| `0x04` audio | `cw_audio_buffer_push` (§5a) |
 | `0x05` HUD mask | `cw_core_push_hud_mask` |
 | `0x07` warp telemetry | `cw_core_push_warp_telemetry` |
 
@@ -197,6 +200,38 @@ Uplink:
 
 Only metadata is read by `cw_core_build_frame_feedback`, so call it after
 `cw_encoded_frame_free` if convenient (keep the struct).
+
+---
+
+## 5a. Audio
+
+```c
+CwAudioConfig ac;
+cw_session_negotiate_audio(s, 48 /* kbps */, 2000, &ac);   // after connect
+CwAudioBuffer *ab = cw_audio_buffer_new(0, 0, ac.sample_rate_hz * ac.frame_duration_ms / 1000);
+// datagram thread:  if (buf[0] == 0x04) cw_audio_buffer_push(ab, buf, len);
+// audio thread, every 20 ms of output needed:
+uint8_t pkt[1500]; CwAudioAction a;
+switch (cw_audio_buffer_pop(ab, pkt, sizeof pkt, &a) == CW_STATUS_OK ? a.kind : CW_AUDIO_SILENCE) {
+  case CW_AUDIO_DECODE:     /* decode pkt[0..a.data_len] */
+  case CW_AUDIO_DECODE_FEC: /* decode with FEC flag: recovers the lost frame */
+  case CW_AUDIO_CONCEAL:    /* decoder PLC for a.frame_samples */
+  case CW_AUDIO_SILENCE:    /* zeros for a.frame_samples (960 if NO_DATA) */
+}
+```
+
+* Stereo Opus, 48 kHz, 20 ms frames, in-band FEC on, silence suppression on
+  (the host sends small keep-alive packets while silent: those pop as
+  `SILENCE`, so don't run PLC on them).
+* iOS: `AVAudioConverter` from `AudioStreamBasicDescription{mFormatID =
+  kAudioFormatOpus, 48000, 2 ch, 960 frames/packet}` to Float32 PCM, feeding
+  an `AVAudioSourceNode`. Apple's Opus decoder has no FEC/PLC switch: treat
+  `DECODE_FEC` and `CONCEAL` as silence (or repeat-fade the last frame) unless
+  you bundle libopus; the loss is 20 ms.
+* Pull-driven: pop from the render callback (or a 20 ms timer feeding a small
+  ring); the buffer starts after 2 frames (40 ms) and caps at 12.
+* Audio survives reconnects (the host's sink is session-lifetime); negotiate
+  again after every `cw_session_connect`.
 
 ---
 

@@ -9,3 +9,7 @@ release/
 
 # TLS private keys
 *.key.pem
+
+# iOS build output (scripts/build_ios_xcframework.sh)
+/target-ios
+/dist

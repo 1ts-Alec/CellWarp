@@ -45,7 +45,7 @@ Run-to-run variance on this shared desktop GPU is large (e.g. `cellular-typical`
 
 ### Completion Estimates
 - **Host (`cellwarp-host` + `cellwarp-session`):** **~95 %** — ready for PrismPlay. Remaining: AV1 (hardware pending), direct scanout, real-game Tier B validation, Phase 6 §3 X11 keyboard focus (unverified).
-- **Client Core + FFI:** **~95 %** — missing audio FFI + `.xcframework` script (§3A); both are Rust-side work in this repo that PrismPlay needs before audio / an Xcode build.
+- **Client Core + FFI:** **~98 %** — audio FFI and the `.xcframework` script are done; `cw_session_send_hid` (touch/keyboard) still open.
 - **Linux Reference Client:** **~90 %** — pairing/apps/resume/refresh added; `--hid` forwarding and async decode still open.
 - **PrismPlay iOS Frontend:** **~0 %**.
 
@@ -65,10 +65,10 @@ Run-to-run variance on this shared desktop GPU is large (e.g. `cellular-typical`
 
 ### A. Rust / FFI Side (Small Additions in This Repo)
 1. **Done in Phase 7:** pairing (`cw_pair_generate_pin`, `cw_session_pair`), sessions/apps (`cw_session_query`, `cw_session_list_apps`, `cw_session_launch_app`, `cw_session_stop_app`, `cw_session_end`), `cw_session_offer_virtual_output`, `cw_session_poll_event`, per-frame ACK `cw_core_build_frame_feedback`, `CwEncodedFrame.chain_clean`, warp-before-video negotiation, cancel-safe control channel.
-2. **Expose Audio in `crates/cellwarp-ffi`** (still open)
+2. **Expose Audio in `crates/cellwarp-ffi`** — **done**: `cw_session_negotiate_audio`, `CwAudioBuffer` (`cw_audio_buffer_new/push/pop/free`); see integration doc §5a. Original notes:
    - Add `CwAudioConfig`, audio negotiation in `cw_session_connect` (or `cw_session_negotiate_audio`), `cw_core_push_audio_packet` (feeding `AudioJitterBuffer`), and a pop call returning the next Opus packet / PLC / silence action (`AudioPlayoutAction`). `cellwarp-client` has no Opus decoder (the Linux CLI uses libopus); on iOS decode with `AVAudioConverter` (`kAudioFormatOpus`, 48 kHz stereo, 20 ms frames) so no C library has to be cross-compiled. The host's audio sink is session-lifetime, so audio survives reconnects.
    - Add `cw_session_send_hid(...)` if PrismPlay will forward touch-trackpad/keyboard events over `UplinkHidDatagram`.
-3. **One-Command `.xcframework` Build Script (`scripts/build_ios_xcframework.sh`)** (still open)
+3. **One-Command `.xcframework` Build Script (`scripts/build_ios_xcframework.sh`)** — **done**, verified on macOS 27 / Xcode 27 (≈1 min, 20 MB framework; deletes its 400 MB build dir unless `CELLWARP_KEEP_TARGET=1`).
    - Cross-compile `cellwarp-ffi` for `aarch64-apple-ios` (device) and `aarch64-apple-ios-sim` (simulator) using `--release` (`libcellwarp_ffi.a`). Note the new `spake2` / `curve25519-dalek` dependencies are pure Rust.
    - Package `libcellwarp_ffi.a` + `crates/cellwarp-ffi/include/cellwarp_ffi.h` + `crates/cellwarp-ffi/include/module.modulemap` via `xcodebuild -create-xcframework` into `CellWarpFFI.xcframework`.
 4. **Optional Thin Swift Package (`swift/CellWarpKit/`)**

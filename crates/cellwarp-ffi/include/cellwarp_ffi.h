@@ -349,6 +349,51 @@ CwStatus cw_session_poll_event(
     uint32_t timeout_ms,
     CwSessionEvent *out_event);
 
+/* ---- Audio ------------------------------------------------------------
+ * Negotiate once after connect, push every 0x04 datagram into a
+ * CwAudioBuffer, and pop one 20 ms step per 20 ms of output. Decode the
+ * Opus packets on the platform (iOS: AVAudioConverter, kAudioFormatOpus,
+ * 48 kHz stereo). Push and pop may run on different threads. */
+
+typedef struct CwAudioConfig {
+    bool enabled;              /* false: host has no audio */
+    uint8_t channels;          /* 2 */
+    uint8_t frame_duration_ms; /* 20 */
+    bool inband_fec;
+    uint32_t sample_rate_hz;   /* 48000 */
+    uint16_t bitrate_kbps;
+    bool silence_suppression;
+} CwAudioConfig;
+
+/* bitrate_kbps 32..64 (0 = 48). */
+CwStatus cw_session_negotiate_audio(
+    CwSession *session,
+    uint16_t bitrate_kbps,
+    uint32_t timeout_ms,
+    CwAudioConfig *out_config);
+
+typedef struct CwAudioBuffer CwAudioBuffer;
+
+#define CW_AUDIO_DECODE      1 /* decode data as a normal Opus packet */
+#define CW_AUDIO_DECODE_FEC  2 /* decode data with in-band FEC: recovers the lost frame before it */
+#define CW_AUDIO_CONCEAL     3 /* lost, no FEC: run packet-loss concealment for frame_samples */
+#define CW_AUDIO_SILENCE     4 /* host silent: output frame_samples of silence */
+
+typedef struct CwAudioAction {
+    uint8_t kind;           /* CW_AUDIO_* */
+    uint16_t frame_samples; /* per channel; 960 = 20 ms at 48 kHz */
+    uint32_t data_len;      /* bytes copied into dst (0 for conceal/silence) */
+} CwAudioAction;
+
+/* 0 for any argument picks the default (2 frames before playout, 12 max, 960 samples). */
+CwAudioBuffer *cw_audio_buffer_new(uint32_t target_depth_frames, uint32_t max_depth_frames, uint16_t frame_samples);
+void cw_audio_buffer_free(CwAudioBuffer *buffer);
+/* data = the whole datagram, header included. */
+CwStatus cw_audio_buffer_push(CwAudioBuffer *buffer, const uint8_t *data, size_t len);
+/* CW_STATUS_NO_DATA until the buffer has filled (play silence meanwhile).
+ * dst_cap >= 1500 always fits an Opus packet. */
+CwStatus cw_audio_buffer_pop(CwAudioBuffer *buffer, uint8_t *dst, size_t dst_cap, CwAudioAction *out_action);
+
 #ifdef __cplusplus
 }
 #endif

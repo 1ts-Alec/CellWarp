@@ -107,6 +107,11 @@ impl AudioJitterBuffer {
         self.stats
     }
 
+    /// Samples per channel in one playout step.
+    pub fn frame_samples(&self) -> u16 {
+        self.frame_samples
+    }
+
     /// Enqueue an incoming [`DownlinkAudioHeader`] + payload datagram.
     pub fn push_packet(&mut self, hdr: &DownlinkAudioHeader, payload: &[u8]) {
         let seq = hdr.seq_id.get();

@@ -22,11 +22,11 @@ use cellwarp_client::{
     ClientError, ClientSession, ClientSessionConfig, ClientWarpController, DecodedFrameMeta,
     FrameReassembler, InputRingBuffer, InputTransmitter, WarpRenderParams,
 };
-use cellwarp_protocol::control::{AppStatus, ControlMessage, VirtualOutputMode};
+use cellwarp_protocol::control::{AppStatus, AudioStreamConfig, ControlMessage, VirtualOutputMode};
 use cellwarp_protocol::input::InputState;
 use cellwarp_protocol::video::{PixelFormat, RoiPreset, VideoCodec, VideoStreamConfig, WarpStreamConfig};
 use cellwarp_protocol::wire::{
-    DownlinkHudMaskHeader, DownlinkVideoSliceHeader, DownlinkWarpTelemetryDatagram,
+    DownlinkAudioHeader, DownlinkHudMaskHeader, DownlinkVideoSliceHeader, DownlinkWarpTelemetryDatagram,
     UplinkInputDatagram, UplinkNetworkFeedbackDatagram,
 };
 use cellwarp_transport::{
@@ -1656,6 +1656,196 @@ pub unsafe extern "C" fn cw_session_poll_event(
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Audio: negotiation + jitter buffer. Decoding stays on the platform (iOS:
+// AVAudioConverter with kAudioFormatOpus), so no C codec is cross-compiled.
+
+/// Negotiated audio stream (`cellwarp_protocol::control::AudioStreamConfig`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CwAudioConfig {
+    pub enabled: bool,
+    pub channels: u8,
+    /// Opus frame length (20 ms today).
+    pub frame_duration_ms: u8,
+    pub inband_fec: bool,
+    pub sample_rate_hz: u32,
+    pub bitrate_kbps: u16,
+    pub silence_suppression: bool,
+}
+
+impl From<AudioStreamConfig> for CwAudioConfig {
+    fn from(c: AudioStreamConfig) -> Self {
+        Self {
+            enabled: c.enabled,
+            channels: c.channels,
+            frame_duration_ms: c.frame_duration_ms,
+            inband_fec: c.inband_fec,
+            sample_rate_hz: c.sample_rate_hz,
+            bitrate_kbps: c.bitrate_kbps,
+            silence_suppression: c.silence_suppression,
+        }
+    }
+}
+
+/// Ask the host for stereo Opus audio at `bitrate_kbps` (32..=64; 0 = 48).
+/// Call once after [`cw_session_connect`]; the host then sends `0x04` audio
+/// datagrams. `out_config->enabled == false` means the host has no audio.
+///
+/// # Safety
+/// `session` and `out_config` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_negotiate_audio(
+    session: *mut CwSession,
+    bitrate_kbps: u16,
+    timeout_ms: u32,
+    out_config: *mut CwAudioConfig,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_config.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let offer = AudioStreamConfig {
+            enabled: true,
+            bitrate_kbps: if bitrate_kbps == 0 { 48 } else { bitrate_kbps.clamp(32, 64) },
+            ..Default::default()
+        };
+        let reply = (*session).request(Some(ControlMessage::AudioOffer(offer)), timeout_ms, |m| {
+            matches!(m, ControlMessage::AudioAccept(_))
+        })?;
+        if let ControlMessage::AudioAccept(accepted) = reply {
+            *out_config = accepted.into();
+        }
+        Ok(())
+    }))
+}
+
+/// Jitter buffer for downlink audio. Thread-safe: push from the datagram
+/// thread, pop from the audio render thread.
+pub struct CwAudioBuffer {
+    inner: std::sync::Mutex<cellwarp_client::audio::AudioJitterBuffer>,
+}
+
+/// `CwAudioAction.kind`: decode `data` as a normal Opus packet.
+pub const CW_AUDIO_DECODE: u8 = 1;
+/// Decode `data` with Opus in-band FEC (recovers the *previous*, lost frame).
+pub const CW_AUDIO_DECODE_FEC: u8 = 2;
+/// A packet was lost and no FEC is available: run packet-loss concealment
+/// (decode with no data) for `frame_samples`.
+pub const CW_AUDIO_CONCEAL: u8 = 3;
+/// Host is silent: play `frame_samples` of silence (no decode).
+pub const CW_AUDIO_SILENCE: u8 = 4;
+
+/// One 20 ms playout step from [`cw_audio_buffer_pop`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CwAudioAction {
+    /// `CW_AUDIO_*`.
+    pub kind: u8,
+    /// Samples per channel this step covers (960 at 48 kHz / 20 ms).
+    pub frame_samples: u16,
+    /// Bytes written to the caller's buffer (Opus packet; 0 for conceal/silence).
+    pub data_len: u32,
+}
+
+/// Create an audio jitter buffer. `target_depth_frames` (0 = 2) is how many
+/// 20 ms frames to collect before playout starts; `max_depth_frames` (0 = 12)
+/// bounds latency. `frame_samples` = `sample_rate_hz * frame_duration_ms / 1000`
+/// from the negotiated [`CwAudioConfig`] (0 = 960). Free with [`cw_audio_buffer_free`].
+#[no_mangle]
+pub extern "C" fn cw_audio_buffer_new(
+    target_depth_frames: u32,
+    max_depth_frames: u32,
+    frame_samples: u16,
+) -> *mut CwAudioBuffer {
+    catch_unwind(|| {
+        let jb = cellwarp_client::audio::AudioJitterBuffer::new(
+            if target_depth_frames == 0 { 2 } else { target_depth_frames as usize },
+            if max_depth_frames == 0 { 12 } else { max_depth_frames as usize },
+            if frame_samples == 0 { 960 } else { frame_samples },
+        );
+        Box::into_raw(Box::new(CwAudioBuffer {
+            inner: std::sync::Mutex::new(jb),
+        }))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `buffer` must come from [`cw_audio_buffer_new`] (or be null) and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn cw_audio_buffer_free(buffer: *mut CwAudioBuffer) {
+    if !buffer.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(buffer))));
+    }
+}
+
+/// Feed a downlink audio datagram (leading byte `0x04`, header included).
+///
+/// # Safety
+/// `buffer` must be valid; `data` readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cw_audio_buffer_push(buffer: *mut CwAudioBuffer, data: *const u8, len: usize) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if buffer.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let wire = slice_from_raw(data, len)?;
+        let (hdr, payload) =
+            DownlinkAudioHeader::split_from_wire_bytes(wire).map_err(|_| CwStatus::ProtocolError)?;
+        let mut jb = (*buffer).inner.lock().unwrap_or_else(|e| e.into_inner());
+        jb.push_packet(hdr, payload);
+        Ok(())
+    }))
+}
+
+/// Take the next 20 ms playout step. Call once per 20 ms of audio the output
+/// needs. Returns [`CwStatus::NoData`] until the buffer has filled (play
+/// silence meanwhile). The Opus packet (if any) is copied into `dst`
+/// (`dst_cap` >= 1500 is always enough); [`CwStatus::BufferTooSmall`] drops it.
+///
+/// # Safety
+/// `buffer` and `out_action` must be valid; `dst` writable for `dst_cap` bytes
+/// (may be null when `dst_cap == 0`).
+#[no_mangle]
+pub unsafe extern "C" fn cw_audio_buffer_pop(
+    buffer: *mut CwAudioBuffer,
+    dst: *mut u8,
+    dst_cap: usize,
+    out_action: *mut CwAudioAction,
+) -> CwStatus {
+    use cellwarp_client::audio::AudioPlayoutAction as A;
+    guard_ffi(AssertUnwindSafe(|| {
+        if buffer.is_null() || out_action.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let mut jb = (*buffer).inner.lock().unwrap_or_else(|e| e.into_inner());
+        let default_samples = jb.frame_samples();
+        let action = jb.pop_next_action().ok_or(CwStatus::NoData)?;
+        drop(jb);
+        let (kind, samples, data) = match action {
+            A::DecodePacket(d) => (CW_AUDIO_DECODE, default_samples, Some(d)),
+            A::DecodeInBandFec(d) => (CW_AUDIO_DECODE_FEC, default_samples, Some(d)),
+            A::PacketLossConcealment { frame_samples } => (CW_AUDIO_CONCEAL, frame_samples, None),
+            A::Silence { frame_samples } => (CW_AUDIO_SILENCE, frame_samples, None),
+        };
+        let mut len = 0u32;
+        if let Some(d) = data {
+            if d.len() > dst_cap || dst.is_null() {
+                return Err(CwStatus::BufferTooSmall);
+            }
+            std::ptr::copy_nonoverlapping(d.as_ptr(), dst, d.len());
+            len = d.len() as u32;
+        }
+        *out_action = CwAudioAction {
+            kind,
+            frame_samples: samples,
+            data_len: len,
+        };
+        Ok(())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
@@ -1676,6 +1866,42 @@ mod tests {
     /// Mirrors `sizeof`/`offsetof` of `include/cellwarp_ffi.h` on 64-bit targets
     /// (aarch64-apple-ios, x86_64-linux); update both together.
     #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn audio_buffer_push_pop_roundtrip() {
+        use cellwarp_protocol::wire::AUDIO_FLAG_SILENCE;
+        let buf = cw_audio_buffer_new(2, 0, 0);
+        assert!(!buf.is_null());
+        let mut dst = [0u8; 1500];
+        let mut act = CwAudioAction::default();
+        let pkt = |seq: u32, payload: &[u8], flags: u8| {
+            let mut w = Vec::new();
+            DownlinkAudioHeader::new(seq, seq * 20_000, 48, 2, 960, payload.len() as u16, flags)
+                .encode_packet(payload, &mut w)
+                .unwrap();
+            w
+        };
+        unsafe {
+            let p0 = pkt(10, b"opus-a", 0);
+            assert_eq!(cw_audio_buffer_push(buf, p0.as_ptr(), p0.len()), CwStatus::Ok);
+            // Not filled yet (target depth 2).
+            assert_eq!(cw_audio_buffer_pop(buf, dst.as_mut_ptr(), dst.len(), &mut act), CwStatus::NoData);
+            let p1 = pkt(11, b"opus-b", 0);
+            cw_audio_buffer_push(buf, p1.as_ptr(), p1.len());
+            assert_eq!(cw_audio_buffer_pop(buf, dst.as_mut_ptr(), dst.len(), &mut act), CwStatus::Ok);
+            assert_eq!((act.kind, act.frame_samples, act.data_len), (CW_AUDIO_DECODE, 960, 6));
+            assert_eq!(&dst[..6], b"opus-a");
+            // Too-small destination is reported, not overflowed.
+            assert_eq!(cw_audio_buffer_pop(buf, dst.as_mut_ptr(), 3, &mut act), CwStatus::BufferTooSmall);
+            let s = pkt(12, b"", AUDIO_FLAG_SILENCE);
+            cw_audio_buffer_push(buf, s.as_ptr(), s.len());
+            assert_eq!(cw_audio_buffer_pop(buf, dst.as_mut_ptr(), dst.len(), &mut act), CwStatus::Ok);
+            assert_eq!(act.kind, CW_AUDIO_SILENCE);
+            let bad = [0x04u8, 1, 2];
+            assert_eq!(cw_audio_buffer_push(buf, bad.as_ptr(), bad.len()), CwStatus::ProtocolError);
+            cw_audio_buffer_free(buf);
+        }
+    }
+
     #[test]
     fn ffi_struct_layouts_match_c_header() {
         use std::mem::{offset_of, size_of};
@@ -1702,6 +1928,11 @@ mod tests {
         assert_eq!(size_of::<CwSessionConfig>(), 80);
         assert_eq!(size_of::<CwVideoConfig>(), 16);
         assert_eq!(size_of::<CwWarpConfig>(), 10);
+        assert_eq!(size_of::<CwAudioConfig>(), 12);
+        assert_eq!(offset_of!(CwAudioConfig, sample_rate_hz), 4);
+        assert_eq!(offset_of!(CwAudioConfig, bitrate_kbps), 8);
+        assert_eq!(size_of::<CwAudioAction>(), 8);
+        assert_eq!(offset_of!(CwAudioAction, data_len), 4);
     }
 
     #[test]
