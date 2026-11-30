@@ -1,21 +1,32 @@
 //! CellWarp streaming host core library.
 
+#[cfg(unix)]
+pub mod admin;
+pub mod apps;
 pub mod audio;
 pub mod capture;
 pub mod encode;
 #[cfg(target_os = "linux")]
 pub mod headless;
 pub mod input_rx;
+pub mod logbuf;
+pub mod notify;
+pub mod pairing_host;
+pub mod session_mgr;
+pub mod trust_store;
 pub mod uinput;
 #[cfg(target_os = "linux")]
 pub mod vision;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cellwarp_protocol::control::{AudioStreamConfig, ControlMessage, VirtualOutputMode};
+use cellwarp_protocol::control::{
+    AppStatus, AudioStreamConfig, ControlMessage, SessionInfo, VirtualOutputMode, CLOSE_SESSION_ENDED,
+};
 use cellwarp_protocol::fec::AdaptiveFecPolicy;
 use cellwarp_protocol::input::AntiDeadzoneConfig;
 use cellwarp_protocol::scream::{ScreamConfig, ScreamCongestionController};
@@ -24,7 +35,8 @@ use cellwarp_protocol::video::{
 };
 use cellwarp_protocol::wire::{
     DatagramType, UplinkFeedbackDatagram, UplinkHidDatagram, UplinkNetworkFeedbackDatagram,
-    FEEDBACK_FLAG_REQUEST_IDR, FEEDBACK_NET_FLAG_REQUEST_IDR, PROTOCOL_VERSION,
+    FEEDBACK_FLAG_REF_CLEAN, FEEDBACK_FLAG_REQUEST_IDR, FEEDBACK_NET_FLAG_REQUEST_IDR,
+    PROTOCOL_VERSION,
 };
 use cellwarp_telemetry::{HostFrameTrace, TraceWriter};
 use cellwarp_transport::{effective_max_video_payload, CellwarpConnection};
@@ -285,6 +297,7 @@ async fn start_video_pipeline(
     #[cfg(target_os = "linux")] headless_mailbox: Option<
         Arc<SingleSlotMailbox<DmaBufFrame>>,
     >,
+    first_frame_id: u32,
 ) -> anyhow::Result<(VideoStreamConfig, ActiveVideoResources, Arc<HostAdaptationShared>, ScreamConfig)> {
     let mut cfg = opts.default_config;
     if offer.width >= 128 && offer.height >= 128 {
@@ -409,13 +422,18 @@ async fn start_video_pipeline(
         .clamp(scream_cfg.min_bitrate_kbps, scream_cfg.max_bitrate_kbps);
     scream_cfg.initial_fps = cfg.fps;
 
-    let shared = Arc::new(HostAdaptationShared::new(
-        scream_cfg.initial_bitrate_kbps,
-        cfg.fps,
-        opts.audio_bitrate_kbps.clamp(32, 64),
-        opts.enable_fec,
-        opts.enable_pacing,
-    ));
+    // Continue the client-visible frame sequence across pipeline restarts: a
+    // restart at 0 would be discarded by the client as stale.
+    let shared = Arc::new(
+        HostAdaptationShared::new(
+            scream_cfg.initial_bitrate_kbps,
+            cfg.fps,
+            opts.audio_bitrate_kbps.clamp(32, 64),
+            opts.enable_fec,
+            opts.enable_pacing,
+        )
+        .with_first_frame_id(first_frame_id),
+    );
 
     let warp_ctx = if warp_cfg.enabled {
         Some(HostWarpContext {
@@ -476,56 +494,86 @@ async fn start_video_pipeline(
     ))
 }
 
+/// A connection's binding to a host session (see [`session_mgr`]).
+pub struct SessionBinding {
+    pub live: Arc<session_mgr::LiveSession>,
+    /// The session existed before this connection attached.
+    pub resumed: bool,
+    /// Persistent-session owner (`None` for ephemeral per-connection sessions).
+    pub manager: Option<Arc<session_mgr::SessionManager>>,
+    /// Advertised in `SessionInfo` (`0` = ends on disconnect, `u32::MAX` = until ended).
+    pub linger_secs: u32,
+    /// The lease epoch (for publishing link stats to the manager).
+    pub epoch: u64,
+}
+
 /// Serve a single authenticated client session with optional zero-copy video,
 /// SCReAM OWD congestion control, adaptive RS/XOR FEC, packet pacing, and Opus audio.
+///
+/// The headless desktop (if any) lives exactly as long as this connection; the
+/// daemon uses [`serve_bound_session`] with a [`session_mgr::SessionManager`]
+/// instead so the game survives reconnects.
 pub async fn serve_session_with_video<G: VirtualGamepad>(
     conn: CellwarpConnection,
     anti_deadzone: AntiDeadzoneConfig,
     gamepad: G,
     video_opts: Option<HostVideoOptions>,
 ) -> anyhow::Result<HostInputReceiver<G>> {
+    let live = Arc::new(session_mgr::LiveSession::start(
+        video_opts.as_ref(),
+        apps::CatalogSource::fixed(apps::AppCatalog::empty()),
+        None,
+    )?);
+    let result = serve_bound_session(
+        conn,
+        anti_deadzone,
+        gamepad,
+        video_opts,
+        SessionBinding {
+            live: live.clone(),
+            resumed: false,
+            manager: None,
+            linger_secs: 0,
+            epoch: 0,
+        },
+    )
+    .await;
+    let _ = tokio::task::spawn_blocking(move || live.shutdown()).await;
+    result
+}
+
+/// Overscan the headless output should use given host policy and the client's
+/// negotiated warp (Phase 4).
+fn effective_overscan(opts: &HostVideoOptions, negotiated_warp: Option<&WarpStreamConfig>) -> u8 {
+    match negotiated_warp {
+        Some(w) if w.enabled => w.overscan_pct.min(10),
+        Some(_) => 0,
+        None if opts.warp_config.enabled => opts.warp_config.overscan_pct.min(10),
+        None => 0,
+    }
+}
+
+/// Serve one authenticated, trusted connection bound to `binding.live`.
+pub async fn serve_bound_session<G: VirtualGamepad>(
+    conn: CellwarpConnection,
+    anti_deadzone: AntiDeadzoneConfig,
+    gamepad: G,
+    video_opts: Option<HostVideoOptions>,
+    binding: SessionBinding,
+) -> anyhow::Result<HostInputReceiver<G>> {
     let start = Instant::now();
     let (quic_conn, mut ctrl) = conn.split();
     let max_video_payload = effective_max_video_payload(&quic_conn).unwrap_or(1140) as u16;
-
-    // Phase 5: bring the isolated headless desktop (and the game) up before the
-    // client negotiates video, so the first offer can size the virtual output.
-    #[cfg(target_os = "linux")]
-    let mut headless_session: Option<headless::HeadlessSession> = None;
-    #[cfg(target_os = "linux")]
-    let mut headless_mailbox: Option<Arc<SingleSlotMailbox<DmaBufFrame>>> = None;
-    #[cfg(target_os = "linux")]
-    let headless_handle: Arc<Mutex<Option<Arc<cellwarp_session::HeadlessCompositor>>>> =
-        Arc::new(Mutex::new(None));
+    let live = binding.live.clone();
+    let stats_mgr = binding.manager.clone();
+    let stats_epoch = binding.epoch;
+    let client_name = Arc::new(Mutex::new(String::new()));
+    let ctrl_client_name = client_name.clone();
 
     #[cfg(target_os = "linux")]
-    if let Some(opts) = video_opts.as_ref() {
-        if opts.capture_mode == CaptureMode::HeadlessCompositor {
-            if let Some(config) = opts.headless.clone() {
-                let nominal = (opts.default_config.width, opts.default_config.height);
-                let mode = config.mode_for_offer(
-                    nominal.0,
-                    nominal.1,
-                    if opts.warp_config.enabled {
-                        opts.warp_config.overscan_pct
-                    } else {
-                        0
-                    },
-                );
-                match headless::HeadlessSession::start(&config, mode, nominal) {
-                    Ok(session) => {
-                        *headless_handle.lock().expect("headless handle") =
-                            Some(session.compositor());
-                        headless_mailbox = Some(session.mailbox());
-                        headless_session = Some(session);
-                    }
-                    Err(e) => {
-                        warn!("failed to start headless session: {e:#}");
-                    }
-                }
-            }
-        }
-    }
+    let headless_mailbox: Option<Arc<SingleSlotMailbox<DmaBufFrame>>> = live.mailbox();
+    #[cfg(target_os = "linux")]
+    let headless_compositor = live.compositor();
 
     let latest_input_seq = Arc::new(AtomicU32::new(0));
     let idr_requested = Arc::new(AtomicBool::new(false));
@@ -557,8 +605,14 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
     let ctrl_stick_shared = stick_shared.clone();
     let ctrl_idr_req = idr_requested.clone();
     let ctrl_out_loop_tx = ctrl_out_tx.clone();
-    #[cfg(target_os = "linux")]
-    let ctrl_headless_handle = headless_handle.clone();
+    let ctrl_live = live.clone();
+    let ctrl_manager = binding.manager.clone();
+    let session_info_base = SessionInfo {
+        resumed: binding.resumed,
+        can_launch_apps: live.can_launch_apps(),
+        linger_secs: binding.linger_secs,
+        app: AppStatus::default(),
+    };
     #[cfg(target_os = "linux")]
     let ctrl_headless_mailbox = headless_mailbox.clone();
     #[cfg(target_os = "linux")]
@@ -566,8 +620,31 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
     #[cfg(target_os = "linux")]
     let ctrl_fallback_shared = fallback_shared.clone();
 
+    // Push app exits/crashes to the client as they happen.
+    let watch_live = live.clone();
+    let watch_tx = ctrl_out_tx.clone();
+    let app_watch = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let l = watch_live.clone();
+            let change = tokio::task::spawn_blocking(move || l.take_app_change())
+                .await
+                .ok()
+                .flatten();
+            if let Some(st) = change {
+                info!(app_id = %st.app_id, state = ?st.state, exit_code = st.exit_code, "session app status changed");
+                if watch_tx.send(ControlMessage::AppStatus(st)).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
     let ctrl_handle = tokio::spawn(async move {
         // Handle initial handshake messages cleanly before splitting ControlChannel.
+        #[allow(unused_assignments, unused_mut)]
         let mut active_adapt_shared: Arc<HostAdaptationShared>;
         #[cfg(target_os = "linux")]
         {
@@ -594,6 +671,9 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                             client_name = %client_name,
                             "received ClientHello"
                         );
+                        if let Ok(mut n) = ctrl_client_name.lock() {
+                            *n = client_name.clone();
+                        }
                         Some(ControlMessage::ServerHello {
                             protocol_version: PROTOCOL_VERSION,
                             max_datagram_payload: max_video_payload,
@@ -643,6 +723,24 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
         let mut active_audio: Option<audio::AudioPipelineHandle> = None;
         #[cfg(target_os = "linux")]
         let mut negotiated_warp: Option<WarpStreamConfig> = None;
+        #[cfg(target_os = "linux")]
+        let mut last_video_offer: Option<VideoStreamConfig> = None;
+        #[cfg(target_os = "linux")]
+        let mut next_frame_id: u32 = 0;
+        let mut end_requested = false;
+
+        // Stop the running pipeline, remembering where its frame ids ended.
+        #[cfg(target_os = "linux")]
+        fn stop_video(
+            active_video: &mut Option<ActiveVideoResources>,
+            shared: &Arc<HostAdaptationShared>,
+            next_frame_id: &mut u32,
+        ) {
+            if let Some(prev) = active_video.take() {
+                *next_frame_id = (*next_frame_id).max(shared.next_frame_id.load(Ordering::Relaxed));
+                prev.shutdown();
+            }
+        }
 
         loop {
             let msg = match ctrl_rx.recv().await {
@@ -702,8 +800,70 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                             nominal_width: offer.nominal_width.max(128),
                             nominal_height: offer.nominal_height.max(128),
                         };
-                        negotiated_warp = Some(acc);
-                        ControlMessage::WarpAccept(acc)
+                        let prev_warp = negotiated_warp.replace(acc);
+                        if ctrl_out_loop_tx
+                            .send(ControlMessage::WarpAccept(acc))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        // Warp negotiated *after* video (the FFI's historical order):
+                        // the running pipeline was sized/cropped for the host default
+                        // warp, so rebuild it for the client's overscan & warp state.
+                        if let (Some(opts), Some(offer_v)) = (video_opts.as_ref(), last_video_offer) {
+                            let prev_enabled = prev_warp.map(|w| w.enabled).unwrap_or(base.enabled);
+                            let changed = active_video.is_some()
+                                && (effective_overscan(opts, prev_warp.as_ref())
+                                    != effective_overscan(opts, Some(&acc))
+                                    || prev_enabled != acc.enabled);
+                            if changed {
+                                info!(
+                                    overscan_pct = acc.overscan_pct,
+                                    warp_enabled = acc.enabled,
+                                    "warp negotiated after video; rebuilding pipeline for new geometry"
+                                );
+                                if opts.capture_mode == CaptureMode::HeadlessCompositor {
+                                    if let (Some(cfg), Some(cur)) = (opts.headless.as_ref(), ctrl_live.mode()) {
+                                        let mut mode = cfg.mode_for_offer(
+                                            offer_v.width,
+                                            offer_v.height,
+                                            effective_overscan(opts, Some(&acc)),
+                                        );
+                                        mode.refresh_mhz = cur.refresh_mhz;
+                                        if mode != cur {
+                                            if let Err(e) = ctrl_live.set_mode(mode) {
+                                                warn!("failed to resize virtual output for warp: {e:#}");
+                                            }
+                                        }
+                                    }
+                                }
+                                stop_video(&mut active_video, &active_adapt_shared, &mut next_frame_id);
+                                match start_video_pipeline(
+                                    opts,
+                                    offer_v,
+                                    negotiated_warp,
+                                    ctrl_quic_conn.clone(),
+                                    ctrl_input_seq.clone(),
+                                    ctrl_stick_shared.clone(),
+                                    ctrl_idr_req.clone(),
+                                    start,
+                                    ctrl_headless_mailbox.clone(),
+                                    next_frame_id,
+                                )
+                                .await
+                                {
+                                    Ok((_accepted, resources, shared, scream_cfg)) => {
+                                        active_video = Some(resources);
+                                        active_adapt_shared = shared.clone();
+                                        *ctrl_net_ctrl.lock().expect("net_ctrl mutex") =
+                                            Some(HostNetworkControl::new(scream_cfg, shared));
+                                    }
+                                    Err(e) => warn!("failed restarting video pipeline after warp change: {e:#}"),
+                                }
+                            }
+                        }
+                        continue;
                     }
                     #[cfg(not(target_os = "linux"))]
                     {
@@ -716,85 +876,70 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                 ControlMessage::VideoOffer(offer) => {
                     #[cfg(target_os = "linux")]
                     {
-                        // A headless session owns the virtual output. Geometry-only
-                        // changes are applied in place: the game keeps its surface,
-                        // the pipeline keeps running (and keeps its client-visible
-                        // frame sequence), and the encoder rebuilds itself from the
-                        // first frame rendered at the new size with a fresh
-                        // VPS/SPS/PPS + IDR. Nothing is torn down.
-                        if let Some(ref opts) = video_opts {
-                            if opts.capture_mode == CaptureMode::HeadlessCompositor {
-                                if let (Some(config), Some(active)) =
-                                    (opts.headless.as_ref(), active_video.as_ref())
-                                {
-                                    let codec_unchanged = active.accepted_config.codec == offer.codec
-                                        && active.accepted_config.pixel_format
-                                            == offer.pixel_format;
-                                    if codec_unchanged && offer.width >= 128 && offer.height >= 128 {
-                                        let overscan = if opts.warp_config.enabled {
-                                            opts.warp_config.overscan_pct
-                                        } else {
-                                            0
-                                        };
-                                        if let Some(compositor) = ctrl_headless_handle
-                                            .lock()
-                                            .ok()
-                                            .and_then(|guard| guard.clone())
-                                        {
-                                            let mode = config
-                                                .mode_for_offer(offer.width, offer.height, overscan);
-                                            match compositor.set_mode(mode) {
-                                                Ok(applied) => {
-                                                    info!(
-                                                        width = applied.width,
-                                                        height = applied.height,
-                                                        refresh_mhz = applied.refresh_mhz,
-                                                        "resized virtual output in place for client re-offer"
-                                                    );
-                                                    let mut accepted = active.accepted_config;
-                                                    accepted.width = applied.width;
-                                                    accepted.height = applied.height;
-                                                    accepted.fps = offer.fps.clamp(1, 240);
-                                                    if offer.bitrate_kbps > 0 {
-                                                        accepted.bitrate_kbps =
-                                                            offer.bitrate_kbps.clamp(300, 100_000);
-                                                    }
-                                                    accepted.intra_refresh_frames =
-                                                        if offer.intra_refresh_frames > 0 {
-                                                            offer.intra_refresh_frames
-                                                        } else {
-                                                            accepted.intra_refresh_frames
-                                                        };
-                                                    accepted.roi_preset = offer.roi_preset;
-                                                    ctrl_idr_req.store(true, Ordering::Release);
-                                                    if ctrl_out_loop_tx
-                                                        .send(ControlMessage::VideoAccept(accepted))
-                                                        .await
-                                                        .is_err()
-                                                    {
-                                                        break;
-                                                    }
-                                                    continue;
-                                                }
-                                                Err(e) => {
-                                                    warn!(
-                                                        "failed to resize virtual output, restarting pipeline: {e}"
-                                                    );
-                                                }
-                                            }
+                        let Some(opts) = video_opts.as_ref() else {
+                            warn!("received VideoOffer without host video options configured");
+                            continue;
+                        };
+                        if opts.capture_mode == CaptureMode::None {
+                            warn!("received VideoOffer while host --capture=none");
+                            continue;
+                        }
+                        last_video_offer = Some(offer);
+                        // A headless session owns the virtual output: size it to
+                        // the client's request (keeping the current refresh rate,
+                        // which `VirtualOutputOffer` controls). Geometry-only
+                        // changes on a running pipeline are applied in place — the
+                        // encoder rebuilds itself from the first frame rendered at
+                        // the new size with a fresh VPS/SPS/PPS + IDR.
+                        let mut resized_in_place = None;
+                        if opts.capture_mode == CaptureMode::HeadlessCompositor
+                            && offer.width >= 128
+                            && offer.height >= 128
+                        {
+                            if let (Some(config), Some(cur)) = (opts.headless.as_ref(), ctrl_live.mode()) {
+                                let mut mode = config.mode_for_offer(
+                                    offer.width,
+                                    offer.height,
+                                    effective_overscan(opts, negotiated_warp.as_ref()),
+                                );
+                                mode.refresh_mhz = cur.refresh_mhz;
+                                let applied = if mode != cur {
+                                    match ctrl_live.set_mode(mode) {
+                                        Ok(a) => Some((a.width, a.height)),
+                                        Err(e) => {
+                                            warn!("failed to resize virtual output: {e:#}");
+                                            None
                                         }
+                                    }
+                                } else {
+                                    Some(mode.encoded_dimensions())
+                                };
+                                if let (Some((w, h)), Some(active)) = (applied, active_video.as_ref()) {
+                                    let codec_unchanged = active.accepted_config.codec == offer.codec
+                                        && active.accepted_config.pixel_format == offer.pixel_format;
+                                    if codec_unchanged {
+                                        let mut accepted = active.accepted_config;
+                                        accepted.width = w;
+                                        accepted.height = h;
+                                        accepted.fps = offer.fps.clamp(1, 240);
+                                        if offer.bitrate_kbps > 0 {
+                                            accepted.bitrate_kbps = offer.bitrate_kbps.clamp(300, 100_000);
+                                        }
+                                        if offer.intra_refresh_frames > 0 {
+                                            accepted.intra_refresh_frames = offer.intra_refresh_frames;
+                                        }
+                                        accepted.roi_preset = offer.roi_preset;
+                                        resized_in_place = Some(accepted);
                                     }
                                 }
                             }
                         }
-                        if let Some(prev) = active_video.take() {
-                            prev.shutdown();
-                        }
-                        if let Some(ref opts) = video_opts {
-                            if opts.capture_mode == CaptureMode::None {
-                                warn!("received VideoOffer while host --capture=none");
-                                continue;
-                            }
+                        if let Some(accepted) = resized_in_place {
+                            info!(width = accepted.width, height = accepted.height, "applied client re-offer in place");
+                            ctrl_idr_req.store(true, Ordering::Release);
+                            ControlMessage::VideoAccept(accepted)
+                        } else {
+                            stop_video(&mut active_video, &active_adapt_shared, &mut next_frame_id);
                             match start_video_pipeline(
                                 opts,
                                 offer,
@@ -805,14 +950,15 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                                 ctrl_idr_req.clone(),
                                 start,
                                 ctrl_headless_mailbox.clone(),
+                                next_frame_id,
                             )
                             .await
                             {
                                 Ok((accepted, resources, shared, scream_cfg)) => {
                                     active_video = Some(resources);
                                     active_adapt_shared = shared.clone();
-                                    let mut guard = ctrl_net_ctrl.lock().expect("net_ctrl mutex");
-                                    *guard = Some(HostNetworkControl::new(scream_cfg, shared));
+                                    *ctrl_net_ctrl.lock().expect("net_ctrl mutex") =
+                                        Some(HostNetworkControl::new(scream_cfg, shared));
                                     ControlMessage::VideoAccept(accepted)
                                 }
                                 Err(e) => {
@@ -820,9 +966,6 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                                     continue;
                                 }
                             }
-                        } else {
-                            warn!("received VideoOffer without host video options configured");
-                            continue;
                         }
                     }
                     #[cfg(not(target_os = "linux"))]
@@ -861,13 +1004,25 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                                 silence_suppression: opts_ref.silence_suppression
                                     && offer.silence_suppression,
                             };
-                            match audio::AudioPipelineHandle::start(
-                                mode,
-                                accepted,
-                                ctrl_quic_conn.clone(),
-                                active_adapt_shared.clone(),
-                                start,
-                            ) {
+                            // Prefer the session-lifetime sink so the game's audio
+                            // stream stays routed to it across reconnects.
+                            let started = match ctrl_live.audio() {
+                                Some(source) => audio::AudioPipelineHandle::start_with_source(
+                                    &source,
+                                    accepted,
+                                    ctrl_quic_conn.clone(),
+                                    active_adapt_shared.clone(),
+                                    start,
+                                ),
+                                None => audio::AudioPipelineHandle::start(
+                                    mode,
+                                    accepted,
+                                    ctrl_quic_conn.clone(),
+                                    active_adapt_shared.clone(),
+                                    start,
+                                ),
+                            };
+                            match started {
                                 Ok(handle) => {
                                     active_audio = Some(handle);
                                     ControlMessage::AudioAccept(accepted)
@@ -895,6 +1050,123 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                     ctrl_idr_req.store(true, Ordering::Release);
                     continue;
                 }
+                ControlMessage::VirtualOutputOffer(requested) => {
+                    // Client panel geometry + refresh. Width/height are the nominal
+                    // viewport; overscan follows host warp policy.
+                    #[cfg(target_os = "linux")]
+                    {
+                        let mut reply = ControlMessage::VirtualOutputAccept {
+                            width: 0,
+                            height: 0,
+                            refresh_mhz: 0,
+                        };
+                        if let (Some(opts), Some(_)) = (video_opts.as_ref(), ctrl_live.mode()) {
+                            // Overscan always follows the negotiated warp: the
+                            // pipeline's crop margins were derived from it.
+                            let mode = VirtualOutputMode {
+                                overscan_pct: effective_overscan(opts, negotiated_warp.as_ref()),
+                                ..requested
+                            };
+                            match ctrl_live.set_mode(mode) {
+                                Ok(applied) => {
+                                    info!(
+                                        width = applied.width,
+                                        height = applied.height,
+                                        refresh_mhz = applied.refresh_mhz,
+                                        "applied client VirtualOutputOffer"
+                                    );
+                                    ctrl_idr_req.store(true, Ordering::Release);
+                                    reply = ControlMessage::VirtualOutputAccept {
+                                        width: applied.width,
+                                        height: applied.height,
+                                        refresh_mhz: applied.refresh_mhz,
+                                    };
+                                }
+                                Err(e) => warn!("rejected VirtualOutputOffer: {e:#}"),
+                            }
+                        }
+                        reply
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = requested;
+                        ControlMessage::VirtualOutputAccept {
+                            width: 0,
+                            height: 0,
+                            refresh_mhz: 0,
+                        }
+                    }
+                }
+                ControlMessage::SessionQuery => {
+                    let l = ctrl_live.clone();
+                    let app = tokio::task::spawn_blocking(move || l.app_status())
+                        .await
+                        .unwrap_or_default();
+                    ControlMessage::SessionInfo(SessionInfo {
+                        app,
+                        ..session_info_base.clone()
+                    })
+                }
+                ControlMessage::ListApps => ControlMessage::AppList(ctrl_live.apps().current().entries()),
+                ControlMessage::GetAppCover { app_id } => {
+                    // Stream the cover back-to-back over the control stream (no
+                    // per-chunk round trip). Clients should fetch covers while
+                    // browsing, not mid-stream, since this shares the link.
+                    let catalog = ctrl_live.apps().current();
+                    let none = ControlMessage::AppCoverChunk {
+                        app_id: app_id.clone(),
+                        cover_etag: 0,
+                        format: cellwarp_protocol::control::ImageFormat::None,
+                        total_len: 0,
+                        offset: 0,
+                        data: Vec::new(),
+                    };
+                    match catalog.cover(&app_id) {
+                        None => none,
+                        Some(cover) => {
+                            let total = cover.bytes.len() as u32;
+                            let mut failed = false;
+                            for (i, chunk) in cover.bytes.chunks(cellwarp_protocol::control::MAX_COVER_CHUNK).enumerate() {
+                                let msg = ControlMessage::AppCoverChunk {
+                                    app_id: app_id.clone(),
+                                    cover_etag: cover.etag,
+                                    format: cover.format,
+                                    total_len: total,
+                                    offset: (i * cellwarp_protocol::control::MAX_COVER_CHUNK) as u32,
+                                    data: chunk.to_vec(),
+                                };
+                                if ctrl_out_loop_tx.send(msg).await.is_err() {
+                                    failed = true;
+                                    break;
+                                }
+                            }
+                            if failed {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                ControlMessage::LaunchApp { app_id } => {
+                    let l = ctrl_live.clone();
+                    let st = tokio::task::spawn_blocking(move || l.launch_app(&app_id))
+                        .await
+                        .unwrap_or_default();
+                    ControlMessage::AppStatus(st)
+                }
+                ControlMessage::StopApp => {
+                    let l = ctrl_live.clone();
+                    let st = tokio::task::spawn_blocking(move || l.stop_app())
+                        .await
+                        .unwrap_or_default();
+                    ControlMessage::AppStatus(st)
+                }
+                ControlMessage::EndSession => {
+                    info!("client ended the session");
+                    let _ = ctrl_out_loop_tx.send(ControlMessage::SessionEnded).await;
+                    end_requested = true;
+                    break;
+                }
                 other => {
                     warn!("ignoring unexpected control message on host: {other:?}");
                     continue;
@@ -907,7 +1179,6 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
         }
 
         drop(ctrl_out_loop_tx);
-        let _ = writer_task.await;
 
         #[cfg(target_os = "linux")]
         {
@@ -924,6 +1195,25 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                 video.shutdown();
             }
         }
+
+        if end_requested {
+            // Tear down first so the client sees the game gone, then let the
+            // `SessionEnded` reply drain before closing.
+            let mgr = ctrl_manager.clone();
+            let l = ctrl_live.clone();
+            let _ = tokio::task::spawn_blocking(move || match mgr {
+                Some(m) => m.end_session(),
+                None => l.shutdown(),
+            })
+            .await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), writer_task).await;
+            ctrl_quic_conn.close(
+                quinn::VarInt::from_u32(CLOSE_SESSION_ENDED),
+                b"session ended",
+            );
+        } else {
+            let _ = writer_task.await;
+        }
     });
 
     let mut receiver = HostInputReceiver::with_shared_state(
@@ -932,7 +1222,8 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
         latest_input_seq,
         stick_shared,
     );
-    let mut last_net_idr_req: Option<Instant> = None;
+    let mut last_recovery_req: Option<Instant> = None;
+    let mut last_stats_publish: Option<Instant> = None;
 
     loop {
         tokio::select! {
@@ -949,6 +1240,23 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                             Some(t) if t == DatagramType::UplinkFeedback as u8 => {
                                 match UplinkFeedbackDatagram::from_wire_bytes(&bytes) {
                                     Ok(fb) => {
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            let guard = net_ctrl.lock().expect("net_ctrl mutex");
+                                            if let Some(c) = guard.as_ref() {
+                                                if (fb.flags & FEEDBACK_FLAG_REF_CLEAN) != 0 {
+                                                    c.shared.push_clean_ack(fb.ack_frame_id.get());
+                                                }
+                                                if (fb.flags & FEEDBACK_FLAG_REQUEST_IDR) != 0
+                                                    && recovery_allowed(&mut last_recovery_req, &quic_conn)
+                                                {
+                                                    c.shared.recovery_requested.store(true, Ordering::Release);
+                                                }
+                                            } else if (fb.flags & FEEDBACK_FLAG_REQUEST_IDR) != 0 {
+                                                idr_requested.store(true, Ordering::Release);
+                                            }
+                                        }
+                                        #[cfg(not(target_os = "linux"))]
                                         if (fb.flags & FEEDBACK_FLAG_REQUEST_IDR) != 0 {
                                             idr_requested.store(true, Ordering::Release);
                                         }
@@ -962,20 +1270,52 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                                 #[cfg(target_os = "linux")]
                                 match UplinkNetworkFeedbackDatagram::from_wire_bytes(&bytes) {
                                     Ok(fb) => {
-                                        if (fb.flags & FEEDBACK_NET_FLAG_REQUEST_IDR) != 0
-                                            && last_net_idr_req
-                                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
-                                        {
-                                            idr_requested.store(true, Ordering::Release);
-                                            last_net_idr_req = Some(Instant::now());
-                                        }
+                                        let wants_recovery = (fb.flags & FEEDBACK_NET_FLAG_REQUEST_IDR) != 0
+                                            && recovery_allowed(&mut last_recovery_req, &quic_conn);
                                         let now_ms = start.elapsed().as_millis() as u64;
                                         let notify = {
                                             let mut guard = net_ctrl.lock().expect("net_ctrl mutex");
-                                            guard.as_mut().and_then(|c| c.on_feedback(fb, now_ms))
+                                            if wants_recovery {
+                                                match guard.as_ref() {
+                                                    Some(c) => c.shared.recovery_requested.store(true, Ordering::Release),
+                                                    None => idr_requested.store(true, Ordering::Release),
+                                                }
+                                            }
+                                            let rtt_ms = quic_conn.rtt().as_millis() as u64;
+                                            guard.as_mut().and_then(|c| {
+                                                c.scream.set_rtt_ms(rtt_ms);
+                                                c.on_feedback(fb, now_ms)
+                                            })
                                         };
                                         if let Some(msg) = notify {
                                             let _ = ctrl_out_tx.try_send(msg);
+                                        }
+                                        if let Some(mgr) = stats_mgr.as_ref() {
+                                            if last_stats_publish.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                                                last_stats_publish = Some(Instant::now());
+                                                let mut stats = session_mgr::LinkStats {
+                                                    device: client_name.lock().map(|n| n.clone()).unwrap_or_default(),
+                                                    peer: quic_conn.remote_address().to_string(),
+                                                    connected_secs: start.elapsed().as_secs(),
+                                                    rtt_ms: quic_conn.rtt().as_millis() as u32,
+                                                    qdelay_ms: fb.owd_qdelay_us.get() as f32 / 1000.0,
+                                                    loss_pct: f32::from(fb.loss_permille.get()) / 10.0,
+                                                    ..Default::default()
+                                                };
+                                                if let Some(c) = net_ctrl.lock().expect("net_ctrl mutex").as_ref() {
+                                                    stats.bitrate_kbps = c.shared.total_pacing_kbps.load(Ordering::Relaxed);
+                                                    stats.fps = c.shared.target_fps.load(Ordering::Relaxed);
+                                                    stats.fec_pct = f32::from(c.shared.fec_ratio_permille.load(Ordering::Relaxed)) / 10.0;
+                                                    stats.recoveries = c.shared.recovery_frames.load(Ordering::Relaxed);
+                                                }
+                                                if let Some(mode) = live.mode() {
+                                                    let (w, h) = mode.encoded_dimensions();
+                                                    stats.width = w;
+                                                    stats.height = h;
+                                                    stats.refresh_hz = mode.refresh_hz();
+                                                }
+                                                mgr.publish_stats(stats_epoch, stats);
+                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -987,9 +1327,7 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
                                 #[cfg(target_os = "linux")]
                                 match UplinkHidDatagram::from_wire_bytes(&bytes) {
                                     Ok(hid) => {
-                                        if let Some(compositor) =
-                                            headless_handle.lock().ok().and_then(|g| g.clone())
-                                        {
+                                        if let Some(compositor) = headless_compositor.as_ref() {
                                             let events: Vec<_> = hid.iter_events().collect();
                                             compositor.inject_hid(&events);
                                         }
@@ -1012,18 +1350,33 @@ pub async fn serve_session_with_video<G: VirtualGamepad>(
         }
     }
 
-    ctrl_handle.abort();
-    let _ = ctrl_handle.await;
-
-    #[cfg(target_os = "linux")]
+    app_watch.abort();
+    let _ = app_watch.await;
+    // Drop our sender so the control writer can drain and exit, then give the
+    // control task time to stop pipelines (and finish an `EndSession` teardown).
+    drop(ctrl_out_tx);
+    let mut ctrl_handle = ctrl_handle;
+    if tokio::time::timeout(Duration::from_secs(10), &mut ctrl_handle)
+        .await
+        .is_err()
     {
-        if let Ok(mut guard) = headless_handle.lock() {
-            *guard = None;
-        }
-        if let Some(mut session) = headless_session.take() {
-            session.shutdown();
-        }
+        warn!("control task did not stop within 10 s; aborting it");
+        ctrl_handle.abort();
+        let _ = ctrl_handle.await;
     }
 
     Ok(receiver)
+}
+
+/// Rate-limit client recovery requests to one per RTT (≥ 100 ms): further
+/// requests inside one RTT are for the same loss, since the recovery frame
+/// cannot have reached the client yet.
+fn recovery_allowed(last: &mut Option<Instant>, conn: &quinn::Connection) -> bool {
+    let window = conn.rtt().max(Duration::from_millis(100));
+    if last.is_none_or(|t| t.elapsed() >= window) {
+        *last = Some(Instant::now());
+        true
+    } else {
+        false
+    }
 }

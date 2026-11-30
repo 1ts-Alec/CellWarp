@@ -12,6 +12,16 @@ const TREND_WINDOW_SEC: f64 = 0.45;
 const TREND_SAMPLE_STEP_SEC: f64 = 0.012;
 const TREND_MAX_SAMPLES: usize = 48;
 
+/// Path-change rebase: this many most recent 1 s buckets must agree...
+const PATH_CHANGE_BUCKETS: usize = 3;
+/// ...within this spread of their per-second minima (a flat floor)...
+const PATH_CHANGE_MAX_SPREAD_US: i64 = 6_000;
+/// ...while sitting at least this far above the older baseline...
+const PATH_CHANGE_MIN_STEP_US: i64 = 20_000;
+/// ...with a flat queue-delay trend and little loss.
+const PATH_CHANGE_MAX_TREND_US_PER_S: i32 = 5_000;
+const PATH_CHANGE_MAX_LOSS_PERMILLE: u16 = 10;
+
 /// Unwrapped client-side OWD & slice-loss tracker feeding SCReAM feedback.
 #[derive(Debug)]
 pub struct OwdDelayTracker {
@@ -37,6 +47,7 @@ pub struct OwdDelayTracker {
     window_bytes: VecDeque<(u64, usize)>,
     fec_recovered_since_report: u16,
     next_ack_seq: u32,
+    path_rebases: u32,
 }
 
 #[derive(Debug)]
@@ -74,6 +85,48 @@ impl OwdDelayTracker {
             window_bytes: VecDeque::with_capacity(128),
             fec_recovered_since_report: 0,
             next_ack_seq: 1,
+            path_rebases: 0,
+        }
+    }
+
+    /// Times the baseline was re-anchored after a detected path change.
+    pub fn path_rebases(&self) -> u32 {
+        self.path_rebases
+    }
+
+    /// Detect a *propagation* delay step (cell/core handover, route change) and
+    /// re-anchor the baseline instead of reading it as a queue for the whole
+    /// 10 s history window.
+    ///
+    /// A real queue behind a sender that keeps backing off either drains (the
+    /// per-second minimum falls back) or keeps growing (positive trend) and
+    /// eventually tail-drops (loss). A path change instead shows a *flat*
+    /// elevated per-second minimum while the sender is throttled. Only that
+    /// signature rebases, so a queue the sender cannot drain still registers.
+    fn maybe_rebase_after_path_change(&mut self) {
+        let n = self.bucket_mins.len();
+        if n < PATH_CHANGE_BUCKETS + 2 {
+            return;
+        }
+        let recent = self.bucket_mins.iter().skip(n - PATH_CHANGE_BUCKETS);
+        let (rmin, rmax) = recent.fold((i64::MAX, i64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        let older_min = self
+            .bucket_mins
+            .iter()
+            .take(n - PATH_CHANGE_BUCKETS)
+            .copied()
+            .min()
+            .unwrap_or(rmin);
+        if rmax - rmin <= PATH_CHANGE_MAX_SPREAD_US
+            && rmin - older_min >= PATH_CHANGE_MIN_STEP_US
+            && self.qdelay_trend_us_per_s.abs() < PATH_CHANGE_MAX_TREND_US_PER_S
+            && self.slice_loss_permille() <= PATH_CHANGE_MAX_LOSS_PERMILLE
+        {
+            let keep = PATH_CHANGE_BUCKETS;
+            while self.bucket_mins.len() > keep {
+                self.bucket_mins.pop_front();
+            }
+            self.path_rebases = self.path_rebases.saturating_add(1);
         }
     }
 
@@ -141,6 +194,7 @@ impl OwdDelayTracker {
                     self.bucket_mins.pop_front();
                 }
                 self.bucket_mins.push_back(bucket_floor);
+                self.maybe_rebase_after_path_change();
             }
             self.bucket_start_ms = now_ms;
             self.current_bucket_min = rel_owd;
@@ -386,7 +440,17 @@ pub struct ScreamCongestionController {
     last_feedback_ms: Option<u64>,
     last_throttle_ms: Option<u64>,
     last_loss_permille: u16,
+    /// ~1 s time-constant EWMA of the reported queue delay, used for fps
+    /// step-*up* decisions so link jitter does not keep resetting the hold.
+    qdelay_slow_us: f64,
+    /// Path RTT hint from the transport (QUIC smoothed RTT).
+    rtt_ms: u64,
+    /// Queue delay when the last reduction was applied.
+    qdelay_at_throttle_us: f64,
 }
+
+/// Time constant of [`ScreamCongestionController::qdelay_slow_us`].
+const QDELAY_SLOW_TAU_S: f64 = 1.0;
 
 impl ScreamCongestionController {
     pub fn new(mut config: ScreamConfig) -> Self {
@@ -409,7 +473,19 @@ impl ScreamCongestionController {
             last_feedback_ms: None,
             last_throttle_ms: None,
             last_loss_permille: 0,
+            qdelay_slow_us: 0.0,
+            rtt_ms: 100,
+            qdelay_at_throttle_us: 0.0,
         }
+    }
+
+    /// Feed the transport's smoothed RTT. Rate reductions are applied at most
+    /// once per RTT (clamped to 100-400 ms) unless queue delay keeps rising: a queue cannot
+    /// drain faster than one round trip, so reacting to every 25 ms feedback
+    /// compounds several cuts for one congestion event (seen as 7 → 1.7 Mbps
+    /// oscillation at 200 ms RTT on `cellular-rtt-step`).
+    pub fn set_rtt_ms(&mut self, rtt_ms: u64) {
+        self.rtt_ms = rtt_ms.clamp(1, 2_000);
     }
 
     pub fn current_decision(&self, fec_overhead_ratio: f32) -> ScreamDecision {
@@ -447,6 +523,8 @@ impl ScreamCongestionController {
         self.last_loss_permille = fb.loss_permille.get();
 
         let qdelay = f64::from(fb.owd_qdelay_us.get());
+        let alpha = (dt_s / QDELAY_SLOW_TAU_S).clamp(0.0, 1.0);
+        self.qdelay_slow_us += (qdelay - self.qdelay_slow_us) * alpha;
         let trend = f64::from(fb.owd_trend_us_per_s.get());
         let target_qd = f64::from(self.config.qdelay_target_us.max(1_000));
         let trend_thresh = f64::from(self.config.trend_thresh_us_per_s.max(1_000));
@@ -462,11 +540,26 @@ impl ScreamCongestionController {
         if qd_excess > 0.0 || trend_throttle || severe_unrecovered_loss {
             let severity = qd_excess.max(0.0) * 0.55 + trend_excess.max(0.0) * 0.35;
             let backoff_frac = (0.12 + severity * 0.35).clamp(0.05, 0.45);
-            // Scale reduction smoothly per RTT/update interval (~20-60ms).
-            let step = 1.0 - (backoff_frac * (dt_s / 0.08).clamp(0.25, 1.5)).min(0.45);
-            self.target_total_kbps = (self.target_total_kbps * step)
-                .clamp(f64::from(self.config.min_bitrate_kbps), f64::from(self.config.max_bitrate_kbps));
-            self.last_throttle_ms = Some(now_ms);
+            // One reduction per RTT (>= 100 ms): the queue measured now still
+            // reflects rate sent before the previous cut took effect. Cut again
+            // early only if the queue keeps growing well past the last cut.
+            //
+            // The window is capped at 400 ms: the smoothed RTT itself inflates
+            // with the queue during a capacity crash (1-2 s on
+            // `cellular-swing`), and an uncapped window would throttle the
+            // reaction exactly when it must be fastest.
+            let window_ms = self.rtt_ms.clamp(100, 400);
+            let in_window = self
+                .last_throttle_ms
+                .is_some_and(|t| now_ms.saturating_sub(t) < window_ms);
+            let growing = qdelay > self.qdelay_at_throttle_us * 1.5 + 5_000.0;
+            if !in_window || growing {
+                let step = 1.0 - backoff_frac.min(0.45);
+                self.target_total_kbps = (self.target_total_kbps * step)
+                    .clamp(f64::from(self.config.min_bitrate_kbps), f64::from(self.config.max_bitrate_kbps));
+                self.last_throttle_ms = Some(now_ms);
+                self.qdelay_at_throttle_us = qdelay;
+            }
         } else {
             // Link is clean (`qdelay` below target and trend flat/draining).
             let post_backoff_caution = self
@@ -497,7 +590,13 @@ impl ScreamCongestionController {
 
     fn update_fps_step(&mut self, total_kbps: u32, qdelay_us: u32, now_ms: u64) {
         let cap_fps = quantize_fps(self.config.initial_fps);
-        let step_up_qdelay_max = (self.config.qdelay_target_us * 3) / 4;
+        // Step up on the *smoothed* queue delay against the full target: on a
+        // jittery cellular path the instantaneous value crosses 0.75 x target
+        // often enough to reset the 4 s hold forever (seen on `cellular-rtt-step`:
+        // stuck at 30 fps with 5-7 Mbps available). Step-down stays on the fast
+        // signal.
+        let step_up_qdelay_ok = self.qdelay_slow_us < f64::from(self.config.qdelay_target_us)
+            && qdelay_us < self.config.qdelay_target_us.saturating_mul(2);
         let severe_qdelay = qdelay_us >= self.config.qdelay_target_us.saturating_mul(3);
         let desired = match self.current_fps {
             60 => {
@@ -512,18 +611,14 @@ impl ScreamCongestionController {
             40 => {
                 if total_kbps < self.config.fps_step_down_30_kbps {
                     30
-                } else if total_kbps >= self.config.fps_step_up_60_kbps
-                    && qdelay_us < step_up_qdelay_max
-                {
+                } else if total_kbps >= self.config.fps_step_up_60_kbps && step_up_qdelay_ok {
                     60
                 } else {
                     40
                 }
             }
             _ => {
-                if total_kbps >= self.config.fps_step_up_40_kbps
-                    && qdelay_us < step_up_qdelay_max
-                {
+                if total_kbps >= self.config.fps_step_up_40_kbps && step_up_qdelay_ok {
                     40
                 } else {
                     30
@@ -544,7 +639,19 @@ impl ScreamCongestionController {
                 self.config.step_down_hold_ms
             }
         } else {
-            self.config.step_up_hold_ms
+            // Ample headroom (>= 2x the step-up threshold, e.g. after a handover
+            // to a slower but healthy cell): a shorter hold is safe because the
+            // step-down threshold is far away.
+            let threshold = if desired >= 60 {
+                self.config.fps_step_up_60_kbps
+            } else {
+                self.config.fps_step_up_40_kbps
+            };
+            if total_kbps >= threshold.saturating_mul(2) {
+                (self.config.step_up_hold_ms / 2).max(1_000)
+            } else {
+                self.config.step_up_hold_ms
+            }
         };
 
         if self.pending_fps == Some(desired) {
@@ -696,5 +803,144 @@ mod tests {
             "baseline failed to track sustained lower OWD floor: qdelay={} us",
             tracker.current_qdelay_us()
         );
+    }
+
+    /// Feed `secs` seconds of 60 fps frames (4 slices) whose one-way delay is
+    /// `owd_us(t_ms)`; returns the tracker's qdelay at the end.
+    fn feed(tracker: &mut OwdDelayTracker, start_ms: u64, secs: u64, owd_us: impl Fn(u64) -> u32) -> u32 {
+        let host_base = 2_000_000u32;
+        let client_base = 9_000_000u32;
+        let mut t = start_ms;
+        let mut fid = (start_ms / 16) as u32;
+        while t < start_ms + secs * 1000 {
+            for slice in 0..4u16 {
+                let tx = host_base + (t as u32) * 1000 + u32::from(slice) * 300;
+                let rx = client_base + tx - host_base + owd_us(t);
+                tracker.on_slice_arrival(fid, slice, 4, false, tx, rx, t, 1100);
+            }
+            fid += 1;
+            t += 16;
+        }
+        tracker.current_qdelay_us()
+    }
+
+    #[test]
+    fn owd_tracker_rebases_after_flat_propagation_step() {
+        let mut tr = OwdDelayTracker::new();
+        // 12 s at a 15 ms path, then a handover to a 100 ms path (+85 ms one-way).
+        assert!(feed(&mut tr, 0, 12, |_| 15_000) < 2_000);
+        let q_early = feed(&mut tr, 12_000, 1, |_| 100_000);
+        assert!(q_early > 50_000, "a fresh step first looks like queueing: {q_early}");
+        let q_late = feed(&mut tr, 13_000, 5, |_| 100_000);
+        assert!(tr.path_rebases() >= 1);
+        assert!(q_late < 10_000, "baseline should re-anchor within ~4 s, qdelay={q_late}");
+    }
+
+    #[test]
+    fn owd_tracker_does_not_rebase_a_growing_queue() {
+        let mut tr = OwdDelayTracker::new();
+        feed(&mut tr, 0, 12, |_| 15_000);
+        // Bufferbloat: queue grows ~25 ms/s for 6 s.
+        let q = feed(&mut tr, 12_000, 6, |t| 15_000 + ((t - 12_000) * 25) as u32);
+        assert_eq!(tr.path_rebases(), 0);
+        assert!(q > 100_000, "growing queue must stay visible, qdelay={q}");
+    }
+
+    #[test]
+    fn owd_tracker_does_not_rebase_a_draining_queue() {
+        let mut tr = OwdDelayTracker::new();
+        feed(&mut tr, 0, 12, |_| 15_000);
+        // Queue spikes to +80 ms then drains as the sender backs off.
+        feed(&mut tr, 12_000, 4, |t| 15_000 + 80_000u32.saturating_sub(((t - 12_000) * 20) as u32));
+        assert_eq!(tr.path_rebases(), 0);
+    }
+
+    #[test]
+    fn fps_steps_back_up_despite_jittery_queue_delay() {
+        // After a handover the path is clean but jittery: qdelay alternates
+        // 6 / 22 ms (crossing the old 0.75 x target step-up threshold).
+        let mut cc = ScreamCongestionController::new(ScreamConfig {
+            initial_bitrate_kbps: 600,
+            initial_fps: 60,
+            ..Default::default()
+        });
+        // Force the 30 fps state via a severe, low-rate episode.
+        for i in 0..200u64 {
+            let fb = UplinkNetworkFeedbackDatagram::new(1, 1, 120_000, 0, 500, 0, 0, 0);
+            cc.on_feedback(&fb, 0.0, i * 25);
+        }
+        assert_eq!(cc.current_decision(0.0).target_fps, 30);
+        let mut t = 5_000u64;
+        let mut fps = 30;
+        for i in 0..800u64 {
+            let qd = if i % 2 == 0 { 6_000 } else { 22_000 };
+            let fb = UplinkNetworkFeedbackDatagram::new(2, 2, qd, 0, 6_000, 0, 0, 0);
+            fps = cc.on_feedback(&fb, 0.0, t).target_fps;
+            t += 25;
+        }
+        assert_eq!(fps, 60, "should climb back to 60 fps within 20 s of clean-but-jittery link");
+    }
+
+    #[test]
+    fn single_congestion_event_at_long_rtt_cuts_once_not_per_feedback() {
+        let mut cc = ScreamCongestionController::new(ScreamConfig {
+            initial_bitrate_kbps: 6_000,
+            ..Default::default()
+        });
+        cc.set_rtt_ms(200);
+        let mut t = 0u64;
+        // Clean warm-up.
+        for _ in 0..20 {
+            let fb = UplinkNetworkFeedbackDatagram::new(1, 1, 2_000, 0, 6_000, 0, 0, 0);
+            cc.on_feedback(&fb, 0.0, t);
+            t += 25;
+        }
+        let before = cc.current_decision(0.0).total_pacing_kbps;
+        // One event: 45 ms of queue visible for one RTT (8 feedbacks), then gone.
+        for _ in 0..8 {
+            let fb = UplinkNetworkFeedbackDatagram::new(2, 2, 45_000, 0, 6_000, 0, 0, 0);
+            cc.on_feedback(&fb, 0.0, t);
+            t += 25;
+        }
+        let after = cc.current_decision(0.0).total_pacing_kbps;
+        let ratio = f64::from(after) / f64::from(before);
+        assert!(ratio > 0.55, "one event over-cut: {before} -> {after} kbps");
+        assert!(ratio < 0.95, "event must still cut: {before} -> {after} kbps");
+
+        // A queue that keeps growing within the window is still cut again.
+        let mut cc2 = ScreamCongestionController::new(ScreamConfig {
+            initial_bitrate_kbps: 6_000,
+            ..Default::default()
+        });
+        cc2.set_rtt_ms(200);
+        let mut t = 0u64;
+        for i in 0..8u32 {
+            let fb = UplinkNetworkFeedbackDatagram::new(2, 2, 40_000 + i * 30_000, 0, 6_000, 0, 0, 0);
+            cc2.on_feedback(&fb, 0.0, t);
+            t += 25;
+        }
+        assert!(cc2.current_decision(0.0).total_pacing_kbps < after);
+    }
+
+    #[test]
+    fn capacity_crash_with_inflated_rtt_still_cuts_fast() {
+        // Link collapses: queue grows 60 ms per feedback while QUIC's smoothed
+        // RTT balloons to 2 s. The rate must reach the floor within ~1 s.
+        let mut cc = ScreamCongestionController::new(ScreamConfig {
+            initial_bitrate_kbps: 8_000,
+            min_bitrate_kbps: 700,
+            ..Default::default()
+        });
+        cc.set_rtt_ms(2_000);
+        let mut t = 0u64;
+        let mut q = 30_000u32;
+        for _ in 0..40 {
+            let fb = UplinkNetworkFeedbackDatagram::new(3, 3, q, 400_000, 1_200, 0, 0, 0);
+            cc.on_feedback(&fb, 0.0, t);
+            t += 25;
+            q = q.saturating_add(60_000).min(2_000_000);
+        }
+        let kbps = cc.current_decision(0.0).total_pacing_kbps;
+        assert!(kbps <= 1_200, "rate after 1 s of crash: {kbps} kbps");
     }
 }

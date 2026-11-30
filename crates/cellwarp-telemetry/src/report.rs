@@ -49,6 +49,9 @@ pub struct BenchmarkReport {
     pub reprojection_hz: f64,
     pub qdelay_recovery_ms: Option<f64>,
     pub bitrate_convergence_ms: Option<f64>,
+    /// `cellular-rtt-step`: time after the propagation-delay step until the host
+    /// is back at full frame rate and ≥ 3 Mbps for a sustained second.
+    pub rtt_step_recovery_ms: Option<f64>,
     pub host_trace_drop_pct: f64,
     pub client_trace_drop_pct: f64,
     pub unrecoverable_input_gaps: u64,
@@ -129,6 +132,7 @@ impl BenchmarkReport {
             self.bitrate_convergence_ms,
             true,
         );
+        push_kv_opt_f64(&mut s, 1, "rtt_step_recovery_ms", self.rtt_step_recovery_ms, true);
         push_kv_f64(&mut s, 1, "host_trace_drop_pct", self.host_trace_drop_pct, true);
         push_kv_f64(
             &mut s,
@@ -198,6 +202,7 @@ impl BenchmarkReport {
             reprojection_hz: obj_f64(obj, "reprojection_hz")?,
             qdelay_recovery_ms: obj_opt_f64(obj, "qdelay_recovery_ms")?,
             bitrate_convergence_ms: obj_opt_f64(obj, "bitrate_convergence_ms")?,
+            rtt_step_recovery_ms: obj_opt_f64(obj, "rtt_step_recovery_ms")?,
             host_trace_drop_pct: obj_f64(obj, "host_trace_drop_pct")?,
             client_trace_drop_pct: obj_f64(obj, "client_trace_drop_pct")?,
             unrecoverable_input_gaps: obj_u64(obj, "unrecoverable_input_gaps")?,
@@ -872,6 +877,7 @@ mod tests {
             reprojection_hz: 119.8,
             qdelay_recovery_ms: None,
             bitrate_convergence_ms: Some(1450.0),
+            rtt_step_recovery_ms: Some(2100.0),
             host_trace_drop_pct: 0.0,
             client_trace_drop_pct: 0.0,
             unrecoverable_input_gaps: 0,

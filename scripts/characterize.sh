@@ -193,6 +193,8 @@ ip netns exec "${HOST_NS}" sudo -u "$RUN_USER" env \
     --data-dir "${TMP_DIR}/host-data" \
     --mock-gamepad \
     --dev-pair \
+    --session-linger-secs 0 \
+    --admin-socket "${TMP_DIR}/host-admin.sock" \
     --capture headless \
     --headless-refresh 120 \
     --width 1280 \

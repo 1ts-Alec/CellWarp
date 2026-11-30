@@ -4,6 +4,7 @@
 pub mod hevc_headers;
 pub mod pacer;
 pub mod pipeline;
+pub mod refs;
 #[cfg(target_os = "linux")]
 pub mod vaapi;
 
@@ -14,6 +15,7 @@ use cellwarp_protocol::video::{VideoCodec, VideoStreamConfig};
 use thiserror::Error;
 
 use crate::capture::DmaBufFrame;
+pub use crate::encode::refs::RefreshRequest;
 
 /// Errors emitted when probing, initializing, or driving a hardware video encoder.
 #[derive(Debug, Error)]
@@ -46,9 +48,23 @@ pub struct EncodedFrame {
     pub ack_input_seq: u32,
     pub host_encode_ts_us: u32,
     pub is_idr: bool,
+    /// P-frame referencing a client-confirmed anchor after a reported loss
+    /// (sent with `VIDEO_FLAG_RECOVERY`).
+    pub recovery: bool,
     pub intra_refresh: bool,
     pub data: Vec<u8>,
     pub encode_duration: Duration,
+}
+
+/// Per-frame parameters handed to [`VideoEncoder::encode_dmabuf`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameParams {
+    /// Client-visible frame id (the pipeline owns the counter so it survives
+    /// encoder rebuilds); ACKs from the client refer to this id.
+    pub frame_id: u32,
+    pub ack_input_seq: u32,
+    pub host_encode_ts_us: u32,
+    pub refresh: RefreshRequest,
 }
 
 /// Hardware video encoder consuming zero-copy `DMA-BUF` frames directly in VRAM.
@@ -61,10 +77,16 @@ pub trait VideoEncoder: Send {
     fn encode_dmabuf(
         &mut self,
         frame: &DmaBufFrame,
-        ack_input_seq: u32,
-        host_encode_ts_us: u32,
-        force_idr: bool,
+        params: FrameParams,
     ) -> Result<EncodedFrame, EncodeError>;
+
+    /// The client decoded `frame_id` with an intact reference chain, so it may
+    /// serve as a recovery reference (no-op for encoders without ACK-driven RPS).
+    fn on_frame_acked(&mut self, _frame_id: u32) {}
+
+    /// Hint how many frames a client ACK takes to come back (RTT × fps plus
+    /// feedback cadence) so anchor candidates are spaced to survive it.
+    fn set_ack_latency_frames(&mut self, _frames: u32) {}
 
     /// Dynamically adjust target bitrate (kbps) for Phase 3 congestion control.
     fn set_bitrate_kbps(&mut self, bitrate_kbps: u32) -> Result<(), EncodeError>;

@@ -6,9 +6,16 @@ use cellwarp_protocol::scream::OwdDelayTracker;
 use cellwarp_protocol::video::{PixelFormat, VideoStreamConfig};
 use cellwarp_protocol::wire::{
     DownlinkVideoSliceHeader, UplinkFeedbackDatagram, UplinkNetworkFeedbackDatagram,
-    FEEDBACK_FLAG_REQUEST_IDR, FEEDBACK_NET_FLAG_REQUEST_IDR, VIDEO_FLAG_END_OF_FRAME,
-    VIDEO_FLAG_FEC_PARITY, VIDEO_FLAG_IDR,
+    FEEDBACK_FLAG_REF_CLEAN, FEEDBACK_FLAG_REQUEST_IDR, FEEDBACK_NET_FLAG_REQUEST_IDR,
+    VIDEO_FLAG_END_OF_FRAME, VIDEO_FLAG_FEC_PARITY, VIDEO_FLAG_IDR, VIDEO_FLAG_RECOVERY,
 };
+
+/// Minimum spacing between client recovery requests. The host additionally
+/// absorbs repeats within one RTT, and since protocol v2 a request usually costs
+/// only a small recovery P-frame, so this can be much shorter than an IDR cooldown.
+const RECOVERY_REQUEST_COOLDOWN_MS: u64 = 200;
+/// Recently emitted frames whose chain state `build_feedback` can look up.
+const CLEAN_HISTORY: usize = 32;
 use thiserror::Error;
 
 /// Errors returned by a platform [`VideoDecoder`] implementation.
@@ -43,6 +50,12 @@ pub struct EncodedVideoFrame {
     pub completed_mono_us: u64,
     pub fec_recovered_slices: u16,
     pub flags: u8,
+    /// Every picture this frame depends on (back to the last IDR / recovery
+    /// frame) arrived complete. Do not decode frames with `false`: their RPS
+    /// names pictures the decoder never got, and decoders such as FFmpeg/VAAPI
+    /// then fail the RPS and evict the host's recovery anchor. Keep presenting
+    /// the last clean frame until a recovery/IDR frame sets this again.
+    pub chain_clean: bool,
     pub data: Vec<u8>,
 }
 
@@ -127,6 +140,10 @@ pub struct FrameReassembler {
     seen_idr: bool,
     idr_needed: bool,
     last_idr_req_ms: Option<u64>,
+    /// Reference chain intact through `last_frame_id`.
+    chain_clean: bool,
+    /// `(frame_id, chain_clean)` of recently emitted frames.
+    clean_history: std::collections::VecDeque<(u32, bool)>,
     last_now_us: Option<u32>,
     unwrapped_us: u64,
     owd_tracker: OwdDelayTracker,
@@ -151,6 +168,8 @@ impl FrameReassembler {
             seen_idr: false,
             idr_needed: false,
             last_idr_req_ms: None,
+            chain_clean: false,
+            clean_history: std::collections::VecDeque::with_capacity(CLEAN_HISTORY),
             last_now_us: None,
             unwrapped_us: 0,
             owd_tracker: OwdDelayTracker::new(),
@@ -158,9 +177,23 @@ impl FrameReassembler {
     }
 
     /// Notify the reassembler that the downstream decoder hit a broken RPS/reference
-    /// and needs an immediate recovery IDR frame.
+    /// and needs recovery (a recovery P-frame, or an IDR if the host has no anchor).
     pub fn note_decode_error(&mut self) {
         self.idr_needed = true;
+        self.chain_clean = false;
+        // The failing frame is usually the newest one; never vouch for it.
+        if let Some(last) = self.clean_history.back_mut() {
+            last.1 = false;
+        }
+    }
+
+    /// Whether `frame_id` (recently emitted) had an intact reference chain.
+    pub fn frame_chain_clean(&self, frame_id: u32) -> bool {
+        self.clean_history
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == frame_id)
+            .is_some_and(|(_, clean)| *clean)
     }
 
     pub fn total_frames_dropped(&self) -> u64 {
@@ -195,7 +228,7 @@ impl FrameReassembler {
         if self.idr_needed {
             let cooldown_ok = self
                 .last_idr_req_ms
-                .is_none_or(|prev| now_ms.saturating_sub(prev) >= 350);
+                .is_none_or(|prev| now_ms.saturating_sub(prev) >= RECOVERY_REQUEST_COOLDOWN_MS);
             if cooldown_ok {
                 fb.flags |= FEEDBACK_NET_FLAG_REQUEST_IDR;
                 self.last_idr_req_ms = Some(now_ms);
@@ -210,11 +243,13 @@ impl FrameReassembler {
                 self.total_frames_dropped += u64::from(abandoned_id.wrapping_sub(prev));
                 self.last_frame_id = Some(abandoned_id);
                 self.idr_needed = true;
+                self.chain_clean = false;
             }
         } else {
             self.total_frames_dropped += 1;
             self.last_frame_id = Some(abandoned_id);
             self.idr_needed = true;
+            self.chain_clean = false;
         }
     }
 
@@ -377,15 +412,32 @@ impl FrameReassembler {
             self.total_fec_recovered_slices += u64::from(fec_recovered);
             self.owd_tracker.record_fec_recovered(fec_recovered);
         }
+        let mut contiguous = self.last_frame_id.is_some();
         if let Some(prev) = self.last_frame_id {
             let gap = frame_id.wrapping_sub(prev).saturating_sub(1);
             if gap > 0 {
                 self.total_frames_dropped += u64::from(gap);
                 self.idr_needed = true;
+                contiguous = false;
             }
         }
-        if (completed.flags & VIDEO_FLAG_IDR) != 0 {
-            self.seen_idr = true;
+        let is_idr = (completed.flags & VIDEO_FLAG_IDR) != 0;
+        let is_recovery = (completed.flags & VIDEO_FLAG_RECOVERY) != 0;
+        // IDR and recovery frames reference nothing / only a host-confirmed clean
+        // anchor; every other frame references its immediate predecessor.
+        self.chain_clean = if is_idr || (is_recovery && self.seen_idr) {
+            true
+        } else {
+            self.chain_clean && contiguous
+        };
+        if self.clean_history.len() >= CLEAN_HISTORY {
+            self.clean_history.pop_front();
+        }
+        self.clean_history.push_back((frame_id, self.chain_clean));
+        if is_idr || (is_recovery && self.seen_idr) {
+            if is_idr {
+                self.seen_idr = true;
+            }
             self.idr_needed = false;
             self.last_idr_req_ms = None;
         } else if !self.seen_idr {
@@ -407,21 +459,30 @@ impl FrameReassembler {
             completed_mono_us,
             fec_recovered_slices: fec_recovered,
             flags: completed.flags | VIDEO_FLAG_END_OF_FRAME,
+            chain_clean: self.chain_clean,
             data,
         })
     }
 
-    /// Build a telemetry feedback datagram for a decoded frame.
+    /// Build the per-frame feedback datagram for a *successfully decoded* frame.
+    ///
+    /// Sets [`FEEDBACK_FLAG_REF_CLEAN`] when the frame's reference chain was
+    /// intact, which lets the host use it as a recovery anchor. Send one for
+    /// every decoded frame (it is 24 bytes); call [`Self::note_decode_error`]
+    /// instead when the decoder rejects a frame.
     pub fn build_feedback(
         &self,
         meta: &DecodedFrameMeta,
         request_idr: bool,
     ) -> UplinkFeedbackDatagram {
-        let flags = if request_idr {
+        let mut flags = if request_idr {
             FEEDBACK_FLAG_REQUEST_IDR
         } else {
             0
         };
+        if !request_idr && self.frame_chain_clean(meta.frame_id) {
+            flags |= FEEDBACK_FLAG_REF_CLEAN;
+        }
         let dropped = self.total_frames_dropped.min(u64::from(u16::MAX)) as u16;
         UplinkFeedbackDatagram::new(
             meta.frame_id,
@@ -558,5 +619,43 @@ mod tests {
             .is_some());
         let fb2 = r.build_network_feedback();
         assert_eq!(fb2.flags & FEEDBACK_NET_FLAG_REQUEST_IDR, 0);
+    }
+
+    #[test]
+    fn chain_cleanliness_follows_gaps_idr_and_recovery_frames() {
+        use cellwarp_protocol::wire::{FEEDBACK_FLAG_REF_CLEAN, VIDEO_FLAG_RECOVERY};
+        let meta = |id: u32| DecodedFrameMeta {
+            frame_id: id,
+            ack_input_seq: 0,
+            host_encode_ts_us: 0,
+            client_recv_ts_us: 0,
+            client_decode_ts_us: 0,
+            width: 64,
+            height: 64,
+            pixel_format: PixelFormat::Nv12,
+        };
+        let mut r = FrameReassembler::default();
+        let f0 = r.push_slice(&mk_hdr(0, 0, 1, VIDEO_FLAG_IDR), b"I", 100).unwrap();
+        assert!(f0.chain_clean);
+        assert!(r.push_slice(&mk_hdr(1, 0, 1, 0), b"P", 200).unwrap().chain_clean);
+        assert_ne!(r.build_feedback(&meta(1), false).flags & FEEDBACK_FLAG_REF_CLEAN, 0);
+
+        // Frame 2 lost: 3 completes after a gap -> dirty, recovery requested.
+        let f3 = r.push_slice(&mk_hdr(3, 0, 1, 0), b"P", 300).unwrap();
+        assert!(!f3.chain_clean);
+        assert_eq!(r.build_feedback(&meta(3), false).flags & FEEDBACK_FLAG_REF_CLEAN, 0);
+        assert_ne!(r.build_network_feedback().flags & FEEDBACK_NET_FLAG_REQUEST_IDR, 0);
+        assert!(!r.push_slice(&mk_hdr(4, 0, 1, 0), b"P", 400).unwrap().chain_clean);
+
+        // Recovery frame restores the chain and stops further requests.
+        let f5 = r.push_slice(&mk_hdr(5, 0, 1, VIDEO_FLAG_RECOVERY), b"R", 500).unwrap();
+        assert!(f5.chain_clean);
+        assert!(r.push_slice(&mk_hdr(6, 0, 1, 0), b"P", 600).unwrap().chain_clean);
+        assert_eq!(r.build_network_feedback().flags & FEEDBACK_NET_FLAG_REQUEST_IDR, 0);
+        // Older frame 1 is still remembered as clean; decode errors un-vouch the newest.
+        assert!(r.frame_chain_clean(1));
+        r.note_decode_error();
+        assert!(!r.frame_chain_clean(6));
+        assert!(!r.push_slice(&mk_hdr(7, 0, 1, 0), b"P", 700).unwrap().chain_clean);
     }
 }

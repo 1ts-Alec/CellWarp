@@ -1,0 +1,10 @@
+{
+  "profile": "cellular-bufferbloat",
+  "expected_rtt_ms": 120.0,
+  "measured_rtt_ms": 133.027,
+  "expected_loss_pct": 1.0,
+  "measured_loss_pct": 0.0,
+  "bandwidth_cap_kbps": 2500,
+  "ok": true,
+  "details": "verified: qdisc tbf 1: root refcnt 17 rate 2500Kbit burst 3Kb lat 300ms ;qdisc netem 10: parent 1:1 limit 1000 delay 60ms  10ms loss 1% seed 16378548397339693838; | qdisc netem 8019: root refcnt 17 limit 1000 delay 60ms  10ms 25% seed 8058043887853583048;"
+}

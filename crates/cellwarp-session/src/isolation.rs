@@ -186,6 +186,10 @@ impl SessionRuntime {
             // Keep SDL/Proton on native Wayland instead of falling back to X11.
             ("SDL_VIDEODRIVER".to_string(), "wayland".to_string()),
             ("PROTON_ENABLE_WAYLAND".to_string(), "1".to_string()),
+            // Marker inherited by everything the session launches, including
+            // processes that `setsid` or rewrite XDG_RUNTIME_DIR (Nexus's
+            // backend does both), so teardown can find and stop them all.
+            (SESSION_MARKER_ENV.to_string(), self.marker()),
         ];
         set.sort_by(|a, b| a.0.cmp(&b.0));
         SessionEnv {
@@ -195,6 +199,23 @@ impl SessionRuntime {
                 .map(|name| (*name).to_string())
                 .collect(),
         }
+    }
+
+    /// Value of [`SESSION_MARKER_ENV`] for this session (its runtime dir path,
+    /// unique per host process and session).
+    pub fn marker(&self) -> String {
+        self.root.display().to_string()
+    }
+
+    /// Processes (owned by this user) that carry this session's marker.
+    pub fn marked_processes(&self) -> Vec<u32> {
+        marked_processes(&self.marker())
+    }
+
+    /// SIGTERM every process carrying this session's marker, SIGKILL whatever
+    /// is left after `grace`. Returns how many were signalled.
+    pub fn terminate_marked_processes(&self, grace: std::time::Duration) -> usize {
+        terminate_marked_processes(&self.marker(), grace)
     }
 
     /// Remove the runtime directory and any X11 socket/lock left behind.
@@ -248,6 +269,79 @@ impl SessionRuntime {
         self.env().apply(&mut command);
         command
     }
+}
+
+/// Environment variable marking every process launched inside a session.
+pub const SESSION_MARKER_ENV: &str = "CELLWARP_SESSION";
+
+/// PIDs of this user's processes whose environment has
+/// `CELLWARP_SESSION=<marker>` (never the calling process).
+pub fn marked_processes(marker: &str) -> Vec<u32> {
+    let needle = format!("{SESSION_MARKER_ENV}={marker}");
+    let me = std::process::id();
+    #[cfg(unix)]
+    let uid = unsafe { libc::getuid() };
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if entry.metadata().map(|m| m.uid()).ok() != Some(uid) {
+                continue;
+            }
+        }
+        let Ok(environ) = fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if environ
+            .split(|b| *b == 0)
+            .any(|kv| kv == needle.as_bytes())
+        {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// SIGTERM all processes marked with `marker`, then SIGKILL survivors after
+/// `grace`. Returns the number of processes initially signalled.
+pub fn terminate_marked_processes(marker: &str, grace: std::time::Duration) -> usize {
+    let first = marked_processes(marker);
+    if first.is_empty() {
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        for pid in &first {
+            // SAFETY: plain signal delivery to a pid we just enumerated.
+            unsafe {
+                libc::kill(*pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+        let deadline = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < deadline {
+            if marked_processes(marker).is_empty() {
+                return first.len();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for pid in marked_processes(marker) {
+            // SAFETY: as above.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+    first.len()
 }
 
 /// Remove runtime directories left behind by sessions whose host process died.

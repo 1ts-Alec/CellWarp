@@ -9,12 +9,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use cellwarp_protocol::control::VirtualOutputMode;
+use cellwarp_protocol::control::{AppRunState, AppStatus, VirtualOutputMode};
 use cellwarp_session::compositor::{
     AppliedMode, HeadlessCompositor, HeadlessCompositorConfig, SessionStatusSnapshot,
 };
 use cellwarp_session::isolation::{user_runtime_dir, SessionRuntime};
-use cellwarp_session::launcher::LaunchedGame;
+use cellwarp_session::launcher::{LaunchSpec, LaunchedGame};
 use tracing::{info, warn};
 
 use crate::capture::headless::HeadlessCaptureSink;
@@ -57,6 +57,10 @@ pub struct HeadlessSession {
     compositor: Arc<HeadlessCompositor>,
     mailbox: Arc<SingleSlotMailbox<DmaBufFrame>>,
     game: Option<LaunchedGame>,
+    /// Catalog id of `game` (or of the last app that ran / failed).
+    app_id: Option<String>,
+    /// Last launch failure, reported as [`AppRunState::Failed`].
+    launch_error: Option<String>,
     mode: VirtualOutputMode,
     shut_down: bool,
     macro_stop: Arc<(Mutex<bool>, Condvar)>,
@@ -64,8 +68,23 @@ pub struct HeadlessSession {
 }
 
 impl HeadlessSession {
-    /// Start the isolated runtime, compositor, and (optionally) the game.
+    /// Start the isolated runtime, compositor, and (optionally) `config.launch`
+    /// (reported under [`crate::apps::DEFAULT_APP_ID`]).
     pub fn start(config: &HeadlessVideoConfig, mode: VirtualOutputMode, nominal: (u16, u16)) -> Result<Self> {
+        let app = config
+            .launch
+            .clone()
+            .map(|spec| (crate::apps::DEFAULT_APP_ID.to_string(), spec));
+        Self::start_with_app(config, mode, nominal, app)
+    }
+
+    /// Start the session and launch `app` (`(catalog id, spec)`) inside it.
+    pub fn start_with_app(
+        config: &HeadlessVideoConfig,
+        mode: VirtualOutputMode,
+        nominal: (u16, u16),
+        app: Option<(String, LaunchSpec)>,
+    ) -> Result<Self> {
         if user_runtime_dir().is_none() {
             anyhow::bail!("XDG_RUNTIME_DIR is not set; cannot create an isolated session directory");
         }
@@ -100,24 +119,13 @@ impl HeadlessSession {
             "headless session started"
         );
 
-        let game = match &config.launch {
-            Some(spec) => match LaunchedGame::spawn_with_env(
-                spec.clone(),
-                &runtime,
-                &runtime.env(),
-            ) {
-                Ok(game) => {
-                    info!(
-                        pid = game.pid(),
-                        program = %spec.program,
-                        wayland_display = runtime.wayland_display(),
-                        display = %runtime.x11_display(),
-                        "launched game inside headless session"
-                    );
-                    Some(game)
-                }
+        let mut launch_error = None;
+        let app_id = app.as_ref().map(|(id, _)| id.clone());
+        let game = match &app {
+            Some((id, spec)) => match spawn_app(&runtime, id, spec) {
+                Ok(game) => Some(game),
                 Err(e) => {
-                    warn!("failed to launch game in headless session: {e}");
+                    launch_error = Some(e);
                     None
                 }
             },
@@ -191,6 +199,8 @@ impl HeadlessSession {
             compositor,
             mailbox,
             game,
+            app_id,
+            launch_error,
             mode,
             shut_down: false,
             macro_stop,
@@ -241,6 +251,91 @@ impl HeadlessSession {
         Ok(applied)
     }
 
+    /// Current app lifecycle state.
+    pub fn app_status(&mut self) -> AppStatus {
+        let app_id = self.app_id.clone().unwrap_or_default();
+        if let Some(game) = self.game.as_mut() {
+            return match game.try_wait() {
+                Ok(None) => AppStatus {
+                    app_id,
+                    state: AppRunState::Running,
+                    pid: game.pid(),
+                    ..Default::default()
+                },
+                Ok(Some(status)) => AppStatus {
+                    app_id,
+                    state: AppRunState::Exited,
+                    exit_code: exit_code_of(status),
+                    ..Default::default()
+                },
+                Err(e) => AppStatus {
+                    app_id,
+                    state: AppRunState::Failed,
+                    message: format!("waiting for app failed: {e}"),
+                    ..Default::default()
+                },
+            };
+        }
+        match &self.launch_error {
+            Some(msg) => AppStatus {
+                app_id,
+                state: AppRunState::Failed,
+                message: msg.clone(),
+                ..Default::default()
+            },
+            None => AppStatus::default(),
+        }
+    }
+
+    /// Launch `spec` as catalog app `app_id`. Refuses while another app runs.
+    pub fn launch_app(&mut self, app_id: &str, spec: &LaunchSpec) -> AppStatus {
+        let current = self.app_status();
+        if current.state == AppRunState::Running {
+            if current.app_id == app_id {
+                return current;
+            }
+            return AppStatus {
+                message: format!("'{}' is running; stop it first", current.app_id),
+                state: AppRunState::Failed,
+                ..current
+            };
+        }
+        // Reap a previously exited app (sweeps leftover group members and
+        // marked stragglers too).
+        if let Some(mut old) = self.game.take() {
+            old.terminate(Duration::from_millis(500));
+            self.sweep_marked_processes();
+        }
+        self.app_id = Some(app_id.to_string());
+        match spawn_app(&self.runtime, app_id, spec) {
+            Ok(game) => {
+                self.launch_error = None;
+                self.game = Some(game);
+            }
+            Err(e) => self.launch_error = Some(e),
+        }
+        self.app_status()
+    }
+
+    /// Stop the running app (its process group, then every process carrying
+    /// the session marker — launchers like Nexus `setsid` the game away from
+    /// the group); the session stays up.
+    pub fn stop_app(&mut self) -> AppStatus {
+        if let Some(game) = self.game.as_mut() {
+            game.terminate(Duration::from_millis(3000));
+            info!(pid = game.pid(), app_id = ?self.app_id, "stopped session app on request");
+        }
+        self.sweep_marked_processes();
+        self.app_status()
+    }
+
+    fn sweep_marked_processes(&self) {
+        let n = self.runtime.terminate_marked_processes(Duration::from_secs(3));
+        if n > 0 {
+            info!(processes = n, "stopped remaining session processes (detached from the app's group)");
+        }
+    }
+
     /// Terminate the game first, then shut the compositor down.
     pub fn shutdown(&mut self) {
         if self.shut_down {
@@ -265,6 +360,7 @@ impl HeadlessSession {
                 "stopped session game process"
             );
         }
+        self.sweep_marked_processes();
         let status = self.compositor.status();
         self.compositor.shutdown();
         info!(
@@ -282,6 +378,32 @@ impl HeadlessSession {
         );
         // `SessionRuntime` removes the runtime directory on drop.
     }
+}
+
+fn spawn_app(runtime: &SessionRuntime, app_id: &str, spec: &LaunchSpec) -> Result<LaunchedGame, String> {
+    match LaunchedGame::spawn_with_env(spec.clone(), runtime, &runtime.env()) {
+        Ok(game) => {
+            info!(
+                pid = game.pid(),
+                app_id,
+                program = %spec.program,
+                wayland_display = runtime.wayland_display(),
+                display = %runtime.x11_display(),
+                "launched app inside headless session"
+            );
+            Ok(game)
+        }
+        Err(e) => {
+            warn!(app_id, "failed to launch app in headless session: {e}");
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Exit code, or `-signal` for signal deaths.
+fn exit_code_of(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
 }
 
 impl Drop for HeadlessSession {

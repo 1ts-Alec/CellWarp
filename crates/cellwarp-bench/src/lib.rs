@@ -180,6 +180,12 @@ pub fn analyze_records(
         None
     };
 
+    let rtt_step_recovery_ms = if params.profile == "cellular-rtt-step" {
+        Some(measure_rtt_step_recovery_ms(host_rows, 3_000))
+    } else {
+        None
+    };
+
     BenchmarkReport {
         timestamp_utc: params.timestamp_utc.clone(),
         profile: params.profile.clone(),
@@ -204,6 +210,7 @@ pub fn analyze_records(
         reprojection_hz,
         qdelay_recovery_ms,
         bitrate_convergence_ms,
+        rtt_step_recovery_ms,
         host_trace_drop_pct: host_drop_pct,
         client_trace_drop_pct: client_drop_pct,
         unrecoverable_input_gaps: params.input_gaps,
@@ -262,6 +269,42 @@ fn measure_swing_convergence_ms(host_rows: &[HostFrameTrace], step_kbps: u32) ->
     }
     // Never converged within the swing window.
     (span_us / 3) as f64 / 1000.0
+}
+
+/// `cellular-rtt-step` changes propagation delay at T/2. Recovery is the time
+/// from the step until the host runs at its initial (full) frame rate with a
+/// target ≥ `min_kbps` for one sustained second. Before the OWD path-change
+/// rebase this took ~10-15 s because the 10 s baseline window read the new
+/// path delay as queueing.
+fn measure_rtt_step_recovery_ms(host_rows: &[HostFrameTrace], min_kbps: u32) -> f64 {
+    let (Some(first), Some(last)) = (host_rows.first(), host_rows.last()) else {
+        return 0.0;
+    };
+    let full_fps = host_rows.iter().map(|r| r.target_fps).max().unwrap_or(60);
+    let span_us = last.capture_ts_us.saturating_sub(first.capture_ts_us);
+    let step_us = first.capture_ts_us + span_us / 2;
+    let healthy = |r: &HostFrameTrace| r.target_fps >= full_fps && r.target_bitrate_kbps >= min_kbps;
+    let after: Vec<&HostFrameTrace> = host_rows.iter().filter(|r| r.capture_ts_us >= step_us).collect();
+    // Skip the instant right after the step (before the delay is even observed).
+    let mut i = after
+        .iter()
+        .position(|r| !healthy(r) || r.capture_ts_us >= step_us + 2_000_000)
+        .unwrap_or(after.len());
+    while i < after.len() {
+        if healthy(after[i]) {
+            let t0 = after[i].capture_ts_us;
+            let sustained = after[i..]
+                .iter()
+                .take_while(|r| r.capture_ts_us < t0 + 1_000_000)
+                .all(|r| healthy(r));
+            let covers = after.last().is_some_and(|r| r.capture_ts_us >= t0 + 1_000_000);
+            if sustained && covers {
+                return t0.saturating_sub(step_us) as f64 / 1000.0;
+            }
+        }
+        i += 1;
+    }
+    last.capture_ts_us.saturating_sub(step_us) as f64 / 1000.0
 }
 
 /// One assertion check evaluated by `cwbench gate`.
@@ -383,6 +426,17 @@ pub fn evaluate_gate(report: &BenchmarkReport) -> GateResult {
                 format!("{conv:.1} ms"),
                 "< 3000.0 ms".to_string(),
                 conv < 3000.0,
+            );
+        }
+    }
+
+    if report.profile == "cellular-rtt-step" {
+        if let Some(rec) = report.rtt_step_recovery_ms {
+            push(
+                "rtt_step_recovery",
+                format!("{rec:.1} ms"),
+                "< 6000.0 ms".to_string(),
+                rec < 6000.0,
             );
         }
     }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use cellwarp_protocol::wire::{DownlinkVideoSliceHeader, MAX_VIDEO_SLICE_PAYLOAD};
 
 use crate::identity::{CertFingerprint, DeviceIdentity};
-use crate::tls::{build_client_tls_config, build_server_tls_config};
+use crate::tls::{build_client_tls_config, build_server_tls_config_with_trust, ClientTrust};
 use crate::TransportError;
 
 /// Strict cellular-safe QUIC UDP payload / MTU cap (bytes).
@@ -111,7 +111,18 @@ pub fn build_quinn_server_config(
     trusted_clients: HashSet<CertFingerprint>,
     dev_trust_any: bool,
 ) -> Result<quinn::ServerConfig, TransportError> {
-    let tls = build_server_tls_config(identity, trusted_clients, dev_trust_any)?;
+    build_quinn_server_config_with_trust(
+        identity,
+        Arc::new(ClientTrust::new(trusted_clients, false, dev_trust_any)),
+    )
+}
+
+/// Like [`build_quinn_server_config`] but pinning against a live [`ClientTrust`].
+pub fn build_quinn_server_config_with_trust(
+    identity: &DeviceIdentity,
+    trust: Arc<ClientTrust>,
+) -> Result<quinn::ServerConfig, TransportError> {
+    let tls = build_server_tls_config_with_trust(identity, trust)?;
     let quic_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
     server_config.transport_config(Arc::new(build_transport_config()));

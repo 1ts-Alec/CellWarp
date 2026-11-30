@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CellWarp</title>
+<style>
+.light{--bg:#f4f5f7;--fg:#1f2328;--muted:#5f6670;--card:#ffffff;--border:#e3e6ea;--th:#f8f9fa;--hover:#eef0f3;--input:#ffffff;--input-border:#c9cdd3;--nav:#1f2328;--link:#0b62d6;--toast-bg:#e7f1ff;--toast-bd:#b6d4fe;--toast-fg:#084298;--warn-bg:#fff8e1;--warn-bd:#f3d27a;--warn-fg:#5c4400;--bad-bg:#fdecea;--bad-bd:#f5c2c0;--bad-fg:#b42318;--ok-bg:#e6f4ea;--ok-fg:#1e7b34;--log-bg:#1f2328;--log-fg:#e6e8eb;--tab-bd:#d5d9de;--primary:#0b62d6;--primary-hover:#084a9f;color-scheme:light}
+.dark{--bg:#121418;--fg:#e6e8eb;--muted:#a0a7b1;--card:#1b1e24;--border:#2c313a;--th:#20242b;--hover:#262b33;--input:#14171c;--input-border:#3a404a;--nav:#0b0d10;--link:#7ab3ff;--toast-bg:#10243f;--toast-bd:#1f4b80;--toast-fg:#b9d6ff;--warn-bg:#2b2410;--warn-bd:#5c4a12;--warn-fg:#f1d68c;--bad-bg:#2c1515;--bad-bd:#5a2626;--bad-fg:#ff9b93;--ok-bg:#13321e;--ok-fg:#86d9a0;--log-bg:#0b0d10;--log-fg:#d7dbe0;--tab-bd:#2c313a;--primary:#2f74d9;--primary-hover:#4a8ae6;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;font-size:15px}
+a{color:var(--link)}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.btn{height:36px;padding:0 14px;border-radius:6px;border:1px solid var(--input-border);background:var(--card);color:var(--fg);font-size:14px}
+.btn:hover{background:var(--hover)}
+.btn:disabled{opacity:.6;cursor:default}
+.btn-sm{height:30px;padding:0 10px}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn-primary:hover{background:var(--primary-hover)}
+.btn-danger{background:#c62828;border-color:#c62828;color:#fff}
+.btn-danger:hover{background:#9f1f1f}
+.input{height:36px;width:100%;border:1px solid var(--input-border);border-radius:6px;padding:0 10px;font-size:14px;font-family:inherit;background:var(--input);color:var(--fg)}
+.mono{font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace}
+header{background:var(--nav);display:flex;flex-wrap:wrap;align-items:center;padding:0 20px}
+header .brand{color:#fff;font-weight:700;font-size:18px;margin-right:18px;line-height:56px}
+.nav{height:56px;padding:0 14px;border:0;background:transparent;color:#c7ccd3;font-size:15px;display:flex;align-items:center;gap:6px}
+.nav:hover,.nav.on{color:#fff}
+.badge{background:#e5a50a;color:#1a1300;border-radius:9px;padding:1px 7px;font-size:12px;font-weight:700}
+main{max-width:960px;margin:0 auto;padding:28px 20px 48px;display:flex;flex-direction:column;gap:20px}
+h1{margin:0;font-size:26px}
+h2{margin:0;font-size:18px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.tablewrap{background:var(--card);border:1px solid var(--border);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+td,th{padding:10px 12px;text-align:left;border-bottom:1px solid var(--border);vertical-align:middle}
+th{font-weight:600;font-size:13px;color:var(--muted);background:var(--th)}
+tr:last-child td{border-bottom:0}
+.kv th{width:170px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grow{flex:1 1 auto}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+.note{padding:10px 14px;border-radius:6px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.note.info{background:var(--toast-bg);border:1px solid var(--toast-bd);color:var(--toast-fg)}
+.note.warn{background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-fg)}
+.note.bad{background:var(--bad-bg);border:1px solid var(--bad-bd);color:var(--bad-fg)}
+.pill{font-size:12px;border-radius:4px;padding:2px 6px;background:var(--ok-bg);color:var(--ok-fg);margin-left:8px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:5px;margin-right:8px}
+label.field{display:flex;flex-direction:column;gap:4px;font-weight:600;max-width:560px}
+label.field .help{font-weight:400;font-size:13px;color:var(--muted)}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--tab-bd)}
+.tab{height:38px;padding:0 14px;border:1px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;background:transparent;color:var(--fg);font-size:14px;margin-bottom:-1px}
+.tab.on{background:var(--card);border-color:var(--tab-bd)}
+.cover{width:32px;height:48px;border-radius:3px;object-fit:cover;display:block;background:var(--hover)}
+pre.log{margin:0;background:var(--log-bg);color:var(--log-fg);border-radius:8px;padding:14px 16px;overflow:auto;max-height:70vh;font-size:13px;line-height:1.6}
+.login{max-width:360px;margin:12vh auto 0;padding:0 20px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+"use strict";
+const $app = document.getElementById("app");
+const S = { page: "home", toast: "", confirmEnd: false, edit: null, importing: null, cfgTab: "General", cfg: null, cfgSaved: false, level: "ALL", me: null, pendingKey: "" };
+let timer = null;
+
+// ---------- theme
+function applyTheme(t) { document.body.className = t; localStorage.setItem("cw-theme", t); }
+applyTheme(localStorage.getItem("cw-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+
+// ---------- helpers
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const enc = encodeURIComponent;
+async function api(method, path, body, raw) {
+  const opts = { method, credentials: "same-origin", headers: { "X-CellWarp": "1" } };
+  if (raw) { opts.body = raw; opts.headers["Content-Type"] = raw.type || "application/octet-stream"; }
+  else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, opts);
+  if (r.status === 401 && path !== "/api/login") { showLogin(); throw new Error("log in first"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+function toast(msg) { S.toast = msg; render(); }
+function fmtDur(s) { if (s == null) return ""; const m = Math.floor(s / 60); return m >= 60 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : m > 0 ? m + " min" : s + " s"; }
+function fmtDate(unix) { if (!unix) return "—"; return new Date(unix * 1000).toLocaleString(); }
+
+// ---------- login
+function showLogin(msg) {
+  clearInterval(timer);
+  $app.innerHTML = `<div class="login"><h1 style="margin-bottom:16px">CellWarp</h1>
+    <form id="loginForm" class="card">
+      <label class="field">Password<input class="input" type="password" id="pw" autocomplete="current-password" autofocus></label>
+      ${msg ? `<p role="alert" style="margin:0;color:var(--bad-fg)">${esc(msg)}</p>` : ""}
+      <div><button class="btn btn-primary" type="submit">Log in</button></div>
+      <p class="muted small" style="margin:0">Forgot it? On the host run <span class="mono">cellwarp-host web-password</span>.</p>
+    </form></div>`;
+  document.getElementById("loginForm").onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api("POST", "/api/login", { password: document.getElementById("pw").value }); start(); }
+    catch (err) { showLogin(err.message); }
+  };
+}
+
+// ---------- shell
+async function start() {
+  try { S.me = await api("GET", "/api/me"); } catch (_) { return; }
+  const h = location.hash.replace("#", "");
+  S.page = ["home", "apps", "pin", "config", "logs"].includes(h) ? h : "home";
+  await load();
+}
+window.onhashchange = () => { const h = location.hash.replace("#", ""); if (h && h !== S.page) { S.page = h; S.toast = ""; S.edit = null; S.importing = null; S.confirmEnd = false; S.cfgSaved = false; load(); } };
+
+async function load() {
+  clearInterval(timer);
+  try {
+    if (S.page === "home") { S.status = await api("GET", "/api/status"); timer = setInterval(async () => { S.status = await api("GET", "/api/status"); if (!S.confirmEnd) render(); }, 2000); }
+    if (S.page === "apps") { S.status = await api("GET", "/api/status"); S.apps = await api("GET", "/api/apps"); }
+    if (S.page === "pin") { await loadPin(); timer = setInterval(async () => { const before = S.pendingKey; await loadPin(); if (S.pendingKey !== before) render(); }, 2000); }
+    if (S.page === "config") { S.cfg = await api("GET", "/api/config"); S.status = await api("GET", "/api/status"); }
+    if (S.page === "logs") { await loadLogs(); timer = setInterval(async () => { await loadLogs(); renderLogBox(); }, 3000); }
+    if (S.page !== "home") { api("GET", "/api/status").then((s) => { S.status = s; renderHeader(); }).catch(() => {}); }
+  } catch (e) { if (e.message !== "log in first") toast(e.message); return; }
+  render();
+}
+async function loadPin() { S.pairing = await api("GET", "/api/pairing"); S.devices = await api("GET", "/api/devices"); S.pendingKey = S.pairing.pending.map((p) => p.id).join(",") + "|" + S.pairing.enabled; }
+async function loadLogs() { S.logs = await api("GET", "/api/logs?level=" + enc(S.level) + "&limit=1000"); }
+
+function headerHtml() {
+  const pending = S.status ? S.status.pending : 0;
+  const nav = (id, label, extra = "") => `<button type="button" class="nav ${S.page === id ? "on" : ""}" data-go="${id}">${label}${extra}</button>`;
+  const dark = document.body.className === "dark";
+  return `<header id="hdr"><span class="brand">CellWarp</span>
+    ${nav("home", "Home")}${nav("apps", "Applications")}${nav("pin", "PIN", pending ? `<span class="badge">${pending}</span>` : "")}${nav("config", "Configuration")}${nav("logs", "Logs")}
+    <span class="grow"></span>
+    <button type="button" class="nav" data-act="theme" aria-label="Switch to ${dark ? "light" : "dark"} mode">${dark ? "Light" : "Dark"}</button>
+    <button type="button" class="nav" data-act="logout">Log out</button></header>`;
+}
+function renderHeader() { const h = document.getElementById("hdr"); if (h) h.outerHTML = headerHtml(); }
+
+function render() {
+  const body = { home: homeHtml, apps: appsHtml, pin: pinHtml, config: configHtml, logs: logsHtml }[S.page]();
+  const t = S.toast ? `<div class="note info" role="status"><span class="grow">${esc(S.toast)}</span><button class="btn btn-sm" data-act="clearToast">OK</button></div>` : "";
+  $app.innerHTML = headerHtml() + `<main>${t}${body}</main>`;
+  if (S.page === "logs") renderLogBox(true);
+}
+
+// ---------- home
+function homeHtml() {
+  const st = S.status; const s = st.session; const a = st.app; const x = st.stats;
+  let status = ["Idle", "#8a919b"];
+  if (s.attached) status = ["Streaming", "#2ea44f"];
+  else if (s.active) status = [`Device disconnected, game kept running${s.linger_s && s.linger_s < 4294967295 && s.detached_for_s != null ? ` (${fmtDur(Math.max(0, s.linger_s - s.detached_for_s))} left)` : ""}`, "#e5a50a"];
+  const device = s.attached ? `${esc(x && x.device ? x.device : "Device")} (${esc((s.peer || "").replace(/:\d+$/, ""))})` : (s.active ? `Last seen ${fmtDur(s.detached_for_s)} ago` : "None");
+  const running = a.state === "running" ? esc(a.name || a.app_id) : (a.state === "failed" ? `Failed: ${esc(a.message)}` : "Nothing");
+  let html = `<h1>Home</h1>`;
+  if (st.pending) html += `<div class="note warn"><span class="grow">A device wants to pair.</span><button class="btn btn-primary" data-go="pin">Enter PIN</button></div>`;
+  html += `<section class="card"><h2>Session</h2><table class="kv"><tbody>
+    <tr><th scope="row">Status</th><td><span class="dot" style="background:${status[1]}"></span>${status[0]}</td></tr>
+    <tr><th scope="row">Device</th><td>${device}</td></tr>
+    <tr><th scope="row">Running</th><td>${running}</td></tr></tbody></table>`;
+  if (s.active && !S.confirmEnd) html += `<div class="row"><button class="btn" data-act="stopApp" ${a.state === "running" ? "" : "disabled"}>Stop app</button><button class="btn btn-danger" data-act="askEnd">End session</button></div>`;
+  if (S.confirmEnd) html += `<div class="note bad"><span class="grow">${a.state === "running" ? `This stops ${esc(a.name || a.app_id)} and disconnects the device.` : "This disconnects the device."}</span><button class="btn btn-danger" data-act="endSession">End session</button><button class="btn" data-act="cancelEnd">Cancel</button></div>`;
+  html += `</section>`;
+  if (x) {
+    const rows = [["Resolution", `${x.width} × ${x.height} @ ${x.refresh_hz} Hz`], ["Codec", "HEVC"], ["Bitrate", (x.bitrate_kbps / 1000).toFixed(1) + " Mbps"], ["Frame rate", x.fps + " fps"], ["Round trip", x.rtt_ms + " ms"], ["Queue delay", x.qdelay_ms.toFixed(0) + " ms"], ["Packet loss", x.loss_pct.toFixed(1) + " %"], ["FEC", x.fec_pct.toFixed(0) + " %"], ["Loss recoveries", String(x.recoveries)], ["Connected for", fmtDur(x.connected_secs)]];
+    html += `<section class="card"><h2>Stream</h2><table class="kv"><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th><td class="mono">${esc(r[1])}</td></tr>`).join("")}</tbody></table></section>`;
+  }
+  return html;
+}
+
+// ---------- applications
+function appsHtml() {
+  let html = `<div class="row"><h1 class="grow">Applications</h1><button class="btn" data-act="openImport">Import from Steam</button><button class="btn btn-primary" data-act="openAdd">Add new</button></div>
+    <p class="muted" style="margin:0">Games your devices can launch. Stored in <span class="mono">${esc(S.apps.file)}</span>.</p>`;
+  if (S.edit) {
+    const f = S.edit;
+    html += `<form class="card" id="editForm"><h2>${f.id ? "Edit " + esc(f.name) : "Add application"}</h2>
+      <label class="field">Name<input class="input" name="name" value="${esc(f.name)}" required></label>
+      <label class="field">Command<input class="input mono" name="command" value="${esc(f.command)}" required><span class="help">Must keep running while the game runs.</span></label>
+      <label class="field">Pre-launch command<input class="input mono" name="pre_launch" value="${esc(f.pre_launch || "")}"><span class="help">Runs on the desktop first. Optional.</span></label>
+      <label class="field">Working directory<input class="input mono" name="cwd" value="${esc(f.cwd || "")}"><span class="help">Optional.</span></label>
+      <label class="field">Cover image<input class="input" type="file" name="cover" accept="image/jpeg,image/png,image/webp" style="padding-top:6px"><span class="help">Portrait, 600 × 900 works best. Leave empty to keep the current one.</span></label>
+      <div class="row"><button class="btn btn-primary" type="submit">Save</button><button class="btn" type="button" data-act="closeEdit">Cancel</button></div></form>`;
+  }
+  if (S.importing) {
+    const list = S.importing;
+    html += `<section class="card"><h2>Import from Steam</h2><p class="muted" style="margin:0">Non-Steam shortcuts in your Steam library. Each keeps its own launch command and cover.</p>
+      <div style="max-height:320px;overflow-y:auto;border:1px solid var(--border);border-radius:6px">${list.length ? list.map((s, i) => `<label style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border)"><input type="checkbox" data-imp="${i}" ${s.imported ? "checked disabled" : ""}><span class="grow">${esc(s.name)}</span><span class="small muted">${s.imported ? "Already added" : (s.nexus ? "" : "Needs Steam")}</span></label>`).join("") : `<p class="muted" style="margin:12px">No non-Steam shortcuts found.</p>`}</div>
+      <div class="row"><button class="btn btn-primary" data-act="doImport">Import selected</button><button class="btn" data-act="closeImport">Cancel</button></div></section>`;
+  }
+  const rows = S.apps.apps.map((a) => `<tr>
+      <td style="width:48px">${a.cover_etag ? `<img class="cover" alt="" loading="lazy" src="/api/apps/${enc(a.id)}/cover?v=${a.cover_etag}">` : `<div class="cover"></div>`}</td>
+      <td>${esc(a.name)}${a.running ? `<span class="pill">running</span>` : ""}</td>
+      <td style="text-align:right;white-space:nowrap"><button class="btn btn-sm" data-act="launch" data-id="${esc(a.id)}">Launch</button> <button class="btn btn-sm" data-act="edit" data-id="${esc(a.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-act="del" data-id="${esc(a.id)}">Delete</button></td></tr>`).join("");
+  html += `<div class="tablewrap"><table style="min-width:560px"><thead><tr><th><span class="sr">Cover</span></th><th>Name</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="muted">No applications yet.</td></tr>`}</tbody></table></div>`;
+  return html;
+}
+
+// ---------- PIN
+function pinHtml() {
+  const p = S.pairing; const d = S.devices.devices;
+  let html = `<h1>PIN Pairing</h1><section class="card">`;
+  if (!p.pending.length) html += `<p class="muted" style="margin:0">No device is waiting. Start pairing on the device; it will show a 6-digit PIN.</p>`;
+  html += p.pending.map((r) => `<form class="pinform" data-id="${r.id}" style="display:flex;flex-direction:column;gap:10px">
+      <div><b>${esc(r.name)}</b> <span class="muted">(${esc(r.peer)}, ${fmtDur(r.age_s)} ago)</span></div>
+      <div class="row"><label style="flex:0 1 200px"><span class="sr">PIN</span><input class="input mono" name="pin" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="PIN"></label>
+      <button class="btn btn-primary" type="submit">Send</button><button class="btn" type="button" data-act="reject" data-id="${r.id}">Reject</button></div>
+      <p class="pinerr" role="alert" style="margin:0;color:var(--bad-fg)"></p></form>`).join("");
+  html += `<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-act="pairingToggle" ${p.enabled ? "checked" : ""}> Allow new devices to request pairing</label></section>
+    <h2>Paired devices</h2><div class="tablewrap"><table style="min-width:560px"><thead><tr><th>Name</th><th>Paired</th><th>Last seen</th><th><span class="sr">Actions</span></th></tr></thead><tbody>
+    ${d.length ? d.map((x) => `<tr><td>${esc(x.name)}<div class="small muted mono">${esc(x.fingerprint.slice(0, 16))}…</div></td><td>${fmtDate(x.paired_at)}</td><td>${x.last_seen ? fmtDate(x.last_seen) : "—"}</td><td style="text-align:right"><button class="btn btn-sm btn-danger" data-act="unpair" data-fp="${esc(x.fingerprint)}" data-name="${esc(x.name)}">Unpair</button></td></tr>`).join("") : `<tr><td colspan="4" class="muted">No paired devices.</td></tr>`}
+    </tbody></table></div>`;
+  return html;
+}
+
+// ---------- configuration
+const SEL = (o) => o.map((x) => (Array.isArray(x) ? x : [x, x]));
+const CONFIG = {
+  General: [
+    ["session_linger", "Keep game running after disconnect", "How long a game survives when the device drops.", SEL([["0", "End immediately"], ["120", "2 minutes"], ["300", "5 minutes"], ["900", "15 minutes"], ["forever", "Until ended"]])],
+    ["pairing", "Allow pairing", "Let unknown devices request a PIN.", SEL([["on", "Enabled"], ["off", "Disabled"]])],
+  ],
+  Video: [
+    ["res", "Default resolution", "Used until the device sends its own.", SEL([["1280x720", "1280 × 720"], ["1600x900", "1600 × 900"], ["1920x1080", "1920 × 1080"]])],
+    ["fps", "Frame rate", "", SEL([["60", "60 fps"], ["40", "40 fps"], ["30", "30 fps"]])],
+    ["headless_refresh", "Display refresh rate", "Refresh rate of the virtual display.", SEL([["60", "60 Hz"], ["120", "120 Hz"]])],
+    ["overscan_pct", "Overscan", "Extra border used to hide stick latency.", SEL([["0", "Off"], ["5", "5 %"], ["8", "8 %"], ["10", "10 %"]])],
+    ["min_bitrate_kbps", "Minimum bitrate (kbps)", "", null],
+    ["bitrate_kbps", "Starting bitrate (kbps)", "", null],
+    ["max_bitrate_kbps", "Maximum bitrate (kbps)", "", null],
+  ],
+  Audio: [
+    ["audio", "Audio", "Stream game audio to the device.", SEL([["pipewire", "Enabled"], ["none", "Disabled"]])],
+    ["audio_bitrate_kbps", "Audio bitrate", "", SEL([["32", "32 kbps"], ["48", "48 kbps"], ["64", "64 kbps"]])],
+  ],
+  Network: [
+    ["bind", "Stream address", "UDP address devices connect to.", null],
+    ["web_bind", "Web UI address", "This page. Use 0.0.0.0:47991 for the LAN, off to disable.", null],
+  ],
+};
+function cfgVal(k) { const v = S.cfg.values; return k === "res" ? `${v.width}x${v.height}` : v[k]; }
+function configHtml() {
+  let html = `<h1>Configuration</h1>`;
+  if (S.cfgSaved) html += S.cfg.systemd
+    ? `<div class="note warn"><span class="grow">Saved. Restart CellWarp to apply. A running game will be stopped.</span><button class="btn btn-primary" data-act="restart">Restart</button></div>`
+    : `<div class="note warn"><span class="grow">Saved to ${esc(S.cfg.file)}. CellWarp isn't running as the systemd service, so restart it yourself.</span></div>`;
+  if (!S.cfg.managed) html += `<div class="note info"><span class="grow">${esc(S.cfg.file)} doesn't exist yet; saving creates it for the systemd service.</span></div>`;
+  html += `<div class="tabs">${Object.keys(CONFIG).map((t) => `<button type="button" class="tab ${S.cfgTab === t ? "on" : ""}" data-act="cfgTab" data-tab="${t}">${t}</button>`).join("")}</div>
+    <form class="card" id="cfgForm" style="gap:18px">${CONFIG[S.cfgTab].map(([k, label, help, opts]) => `<label class="field">${label}
+      ${opts ? `<select class="input" name="${k}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(cfgVal(k)) === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>` : `<input class="input" name="${k}" value="${esc(cfgVal(k))}">`}
+      ${help ? `<span class="help">${esc(help)}</span>` : ""}</label>`).join("")}
+    <div><button class="btn btn-primary" type="submit">Save</button></div></form>`;
+  return html;
+}
+
+// ---------- logs
+function logsHtml() {
+  return `<div class="row"><h1 class="grow">Logs</h1>
+    <label class="row">Level <select class="input" id="level" style="width:140px">${[["ALL", "All"], ["INFO", "Info"], ["WARN", "Warning"], ["ERROR", "Error"]].map(([v, t]) => `<option value="${v}" ${S.level === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <button class="btn" data-act="copyLogs">Copy</button></div><pre class="log mono" id="logbox"></pre>`;
+}
+function renderLogBox(force) {
+  const box = document.getElementById("logbox"); if (!box) return;
+  const atBottom = force || box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  box.textContent = S.logs.lines.map((l) => l.text).join("\n") || "(nothing yet)";
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+// ---------- events
+document.addEventListener("click", async (e) => {
+  const go = e.target.closest("[data-go]");
+  if (go) { location.hash = go.dataset.go; return; }
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const act = b.dataset.act;
+  try {
+    if (act === "theme") { applyTheme(document.body.className === "dark" ? "light" : "dark"); render(); }
+    else if (act === "logout") { await api("POST", "/api/logout"); showLogin(); }
+    else if (act === "clearToast") { S.toast = ""; render(); }
+    else if (act === "stopApp") { await api("POST", "/api/session/stop-app"); S.status = await api("GET", "/api/status"); toast("App stopped."); }
+    else if (act === "askEnd") { S.confirmEnd = true; render(); }
+    else if (act === "cancelEnd") { S.confirmEnd = false; render(); }
+    else if (act === "endSession") { await api("POST", "/api/session/end"); S.confirmEnd = false; S.status = await api("GET", "/api/status"); toast("Session ended."); }
+    else if (act === "openAdd") { S.edit = { name: "", command: "", pre_launch: "", cwd: "" }; S.importing = null; render(); }
+    else if (act === "edit") { S.edit = Object.assign({}, S.apps.apps.find((a) => a.id === b.dataset.id)); S.importing = null; render(); scrollTo(0, 0); }
+    else if (act === "closeEdit") { S.edit = null; render(); }
+    else if (act === "del") { const a = S.apps.apps.find((x) => x.id === b.dataset.id); if (confirm(`Delete ${a.name}?`)) { await api("DELETE", "/api/apps/" + enc(a.id)); S.apps = await api("GET", "/api/apps"); toast(`Deleted ${a.name}.`); } }
+    else if (act === "launch") { const r = await api("POST", "/api/apps/" + enc(b.dataset.id) + "/launch"); S.apps = await api("GET", "/api/apps"); toast(`Launched ${r.app.name || b.dataset.id}.`); }
+    else if (act === "openImport") { S.importing = (await api("GET", "/api/import/steam")).shortcuts; S.edit = null; render(); }
+    else if (act === "closeImport") { S.importing = null; render(); }
+    else if (act === "doImport") {
+      const names = [...document.querySelectorAll("[data-imp]")].filter((c) => c.checked && !c.disabled).map((c) => S.importing[+c.dataset.imp].name);
+      if (!names.length) { S.importing = null; render(); return; }
+      b.disabled = true; const r = await api("POST", "/api/import/steam", { names }); S.importing = null; S.apps = await api("GET", "/api/apps"); toast(`Imported ${r.imported}.`);
+    }
+    else if (act === "reject") { await api("POST", `/api/pairing/${b.dataset.id}/reject`); await loadPin(); toast("Rejected."); }
+    else if (act === "pairingToggle") { await api("PUT", "/api/pairing/enabled", { enabled: b.checked }); await loadPin(); }
+    else if (act === "unpair") { if (confirm(`Unpair ${b.dataset.name}? It will have to pair again.`)) { await api("DELETE", "/api/devices/" + enc(b.dataset.fp)); await loadPin(); toast(`Unpaired ${b.dataset.name}.`); } }
+    else if (act === "cfgTab") { S.cfgTab = b.dataset.tab; render(); }
+    else if (act === "restart") { await api("POST", "/api/restart"); S.cfgSaved = false; $app.innerHTML = headerHtml() + `<main><div class="note info">Restarting…</div></main>`; setTimeout(waitForRestart, 1500); }
+    else if (act === "copyLogs") { await navigator.clipboard.writeText(S.logs.lines.map((l) => l.text).join("\n")); toast("Copied."); }
+  } catch (err) { if (err.message !== "log in first") toast(err.message); }
+});
+document.addEventListener("change", async (e) => {
+  if (e.target.id === "level") { S.level = e.target.value; await loadLogs(); renderLogBox(true); }
+});
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  try {
+    if (form.id === "editForm") {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const fields = { name: fd.get("name"), command: fd.get("command"), pre_launch: fd.get("pre_launch"), cwd: fd.get("cwd") };
+      let id = S.edit.id;
+      if (id) await api("PUT", "/api/apps/" + enc(id), fields);
+      else id = (await api("POST", "/api/apps", fields)).id;
+      const file = fd.get("cover");
+      if (file && file.size) await api("PUT", "/api/apps/" + enc(id) + "/cover", undefined, file);
+      S.edit = null; S.apps = await api("GET", "/api/apps"); toast(`Saved ${fields.name}.`);
+    } else if (form.classList.contains("pinform")) {
+      e.preventDefault();
+      const errEl = form.querySelector(".pinerr"); errEl.textContent = "";
+      const btn = form.querySelector("button[type=submit]"); btn.disabled = true;
+      try { const r = await api("POST", `/api/pairing/${form.dataset.id}/accept`, { pin: form.pin.value }); await loadPin(); toast(`Paired ${r.name}.`); }
+      catch (err) { btn.disabled = false; errEl.textContent = err.message; await loadPin().catch(() => {}); }
+    } else if (form.id === "cfgForm") {
+      e.preventDefault();
+      const fd = new FormData(form); const out = {};
+      for (const [k, v] of fd.entries()) { if (k === "res") { const [w, h] = String(v).split("x"); out.width = w; out.height = h; } else out[k] = String(v).trim(); }
+      await api("PUT", "/api/config", out); S.cfg = await api("GET", "/api/config"); S.cfgSaved = true; render();
+    }
+  } catch (err) { if (err.message !== "log in first") toast(err.message); }
+});
+async function waitForRestart() {
+  // Sessions live in memory, so the restarted host answers 401: log in again.
+  try {
+    const r = await fetch("/api/me", { credentials: "same-origin" });
+    if (r.status === 401) { showLogin("Restarted. Log in again."); return; }
+    if (r.ok) { toast("Restarted."); load(); return; }
+  } catch (_) { /* still down */ }
+  setTimeout(waitForRestart, 1500);
+}
+
+start();
+</script>
+</body>
+</html>

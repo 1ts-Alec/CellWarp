@@ -2,8 +2,8 @@
 //! SCReAM congestion control, adaptive RS/XOR FEC, packet pacing, and dynamic FPS stepping.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use cellwarp_protocol::video::WarpStreamConfig;
 use cellwarp_protocol::wire::{
     DownlinkHudMaskHeader, DownlinkVideoSliceHeader, DownlinkWarpTelemetryDatagram,
     HUD_MASK_FLAG_ENABLED, HUD_MASK_FLAG_RAW_BITPACK, VIDEO_FLAG_END_OF_FRAME, VIDEO_FLAG_IDR,
-    VIDEO_FLAG_INTRA_REFRESH, WARP_FLAG_LOCKED, WARP_FLAG_PANNING,
+    VIDEO_FLAG_INTRA_REFRESH, VIDEO_FLAG_RECOVERY, WARP_FLAG_LOCKED, WARP_FLAG_PANNING,
 };
 use cellwarp_transport::effective_max_video_payload;
 use cellwarp_telemetry::{HostFrameTrace, TraceWriter};
@@ -23,7 +23,7 @@ use tracing::{debug, error, info, warn};
 use crate::capture::mailbox::SingleSlotMailbox;
 use crate::capture::DmaBufFrame;
 use crate::encode::pacer::{build_paced_frame_job, HostPacketPacer};
-use crate::encode::{EncodedFrame, VideoEncoder};
+use crate::encode::{EncodedFrame, FrameParams, RefreshRequest, VideoEncoder};
 use crate::input_rx::HostRightStickShared;
 
 /// Aggregate performance telemetry recorded by the host video pipeline.
@@ -93,6 +93,13 @@ pub struct HostAdaptationShared {
     pub last_qdelay_us: AtomicU32,
     /// Latest slice loss permille reported by SCReAM (`0..=1000`).
     pub last_loss_permille: AtomicU16,
+    /// Client lost its reference chain; next frame should be a recovery frame
+    /// (ACK-anchored P-frame, or IDR when no anchor is usable).
+    pub recovery_requested: AtomicBool,
+    /// Frame ids the client decoded with an intact chain, awaiting the encoder.
+    clean_acks: Mutex<Vec<u32>>,
+    /// Recovery P-frames emitted / recovery requests that needed an IDR.
+    pub recovery_frames: AtomicU64,
 }
 
 impl HostAdaptationShared {
@@ -114,8 +121,35 @@ impl HostAdaptationShared {
             next_frame_id: AtomicU32::new(0),
             last_qdelay_us: AtomicU32::new(0),
             last_loss_permille: AtomicU16::new(0),
+            recovery_requested: AtomicBool::new(false),
+            clean_acks: Mutex::new(Vec::with_capacity(64)),
+            recovery_frames: AtomicU64::new(0),
             enable_fec,
             enable_pacing,
+        }
+    }
+
+    /// Continue the client-visible frame sequence of a previous pipeline.
+    pub fn with_first_frame_id(self, first_frame_id: u32) -> Self {
+        self.next_frame_id.store(first_frame_id, Ordering::Relaxed);
+        self
+    }
+
+    /// Queue a `FEEDBACK_FLAG_REF_CLEAN` ACK for the encoder thread.
+    pub fn push_clean_ack(&self, frame_id: u32) {
+        if let Ok(mut acks) = self.clean_acks.lock() {
+            // Bounded: if the encoder stalls, only the newest ACKs matter.
+            if acks.len() >= 256 {
+                acks.drain(..128);
+            }
+            acks.push(frame_id);
+        }
+    }
+
+    fn drain_clean_acks(&self, out: &mut Vec<u32>) {
+        out.clear();
+        if let Ok(mut acks) = self.clean_acks.lock() {
+            out.append(&mut acks);
         }
     }
 
@@ -153,6 +187,9 @@ pub fn slice_and_send_frame(
     let mut base_flags = 0u8;
     if frame.is_idr {
         base_flags |= VIDEO_FLAG_IDR;
+    }
+    if frame.recovery {
+        base_flags |= VIDEO_FLAG_RECOVERY;
     }
     if frame.intra_refresh {
         base_flags |= VIDEO_FLAG_INTRA_REFRESH;
@@ -365,6 +402,8 @@ impl VideoPipelineHandle {
                 let mut last_was_locked = false;
                 let mut last_active_tiles = 0u16;
                 let mut hud_scratch = Vec::with_capacity(256);
+                let mut ack_scratch: Vec<u32> = Vec::with_capacity(64);
+                let mut last_latency_hint: Option<Instant> = None;
 
                 'enc_loop: loop {
                     let target_fps = adaptation.target_fps.load(Ordering::Relaxed).max(1);
@@ -452,18 +491,53 @@ impl VideoPipelineHandle {
                     let capture_ts_us = frame.capture_mono_us;
                     let qdelay_us = adaptation.last_qdelay_us.load(Ordering::Relaxed);
                     let loss_permille = adaptation.last_loss_permille.load(Ordering::Relaxed);
-                    let force_idr = idr_requested.swap(false, Ordering::AcqRel);
+                    // Feed client ACKs and the ACK round-trip estimate to the
+                    // encoder's reference manager before choosing this frame's refs.
+                    adaptation.drain_clean_acks(&mut ack_scratch);
+                    for &fid in &ack_scratch {
+                        encoder.on_frame_acked(fid);
+                    }
+                    if last_latency_hint.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                        last_latency_hint = Some(Instant::now());
+                        let rtt_s = conn.rtt().as_secs_f64();
+                        // RTT plus ~3 frames of client decode + feedback cadence.
+                        let frames = (rtt_s * f64::from(desired_fps)).ceil() as u32 + 3;
+                        encoder.set_ack_latency_frames(frames);
+                    }
+                    let refresh = if idr_requested.swap(false, Ordering::AcqRel) {
+                        adaptation.recovery_requested.store(false, Ordering::Release);
+                        RefreshRequest::Idr
+                    } else if adaptation.recovery_requested.swap(false, Ordering::AcqRel) {
+                        RefreshRequest::Recover
+                    } else {
+                        RefreshRequest::None
+                    };
+                    // Reserve the id without consuming it, so a failed encode does
+                    // not open a gap the client would treat as loss.
+                    let frame_id = adaptation.next_frame_id.load(Ordering::Relaxed);
 
-                    let enc_res =
-                        encoder.encode_dmabuf(&frame, ack_input_seq, host_encode_ts_us, force_idr);
+                    let enc_res = encoder.encode_dmabuf(
+                        &frame,
+                        FrameParams {
+                            frame_id,
+                            ack_input_seq,
+                            host_encode_ts_us,
+                            refresh,
+                        },
+                    );
 
                     let mut keep_running = true;
                     match enc_res {
-                        Ok(mut encoded) => {
-                            // Client-visible ids are allocated from the shared,
-                            // pipeline-lifetime-independent counter.
-                            encoded.frame_id =
-                                adaptation.next_frame_id.fetch_add(1, Ordering::Relaxed);
+                        Ok(encoded) => {
+                            adaptation
+                                .next_frame_id
+                                .store(frame_id.wrapping_add(1), Ordering::Relaxed);
+                            if encoded.recovery {
+                                adaptation.recovery_frames.fetch_add(1, Ordering::Relaxed);
+                                info!(frame_id, bytes = encoded.data.len(), "sent ACK-anchored recovery frame");
+                            } else if encoded.is_idr && refresh == RefreshRequest::Recover {
+                                info!(frame_id, bytes = encoded.data.len(), "recovery requested but no confirmed anchor; sent IDR");
+                            }
                             stats_frames += 1;
                             if let Some(ref pacer) = pacer {
                                 let mut slice_payload_cap = max_payload;

@@ -32,6 +32,13 @@ rustls-pki-types = "1"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 pem = "3"
 sha2 = "0.10"
+spake2 = "0.4"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+toml_edit = "0.22"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "signal"] }
 thiserror = "2"

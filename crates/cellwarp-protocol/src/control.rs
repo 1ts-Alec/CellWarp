@@ -97,6 +97,144 @@ impl VirtualOutputMode {
     }
 }
 
+/// QUIC application close code: the client certificate is not paired with this
+/// host. Only the pairing exchange (`PairRequest` …) is allowed for such peers.
+pub const CLOSE_NOT_PAIRED: u32 = 0x4E50;
+/// QUIC application close code: another connection attached to the session
+/// (e.g. the phone reconnected after an interface change).
+pub const CLOSE_SUPERSEDED: u32 = 0x5355;
+/// QUIC application close code: the session was ended (`EndSession`) or the
+/// host is shutting down.
+pub const CLOSE_SESSION_ENDED: u32 = 0x5345;
+/// QUIC application close code: pairing finished (accepted or rejected).
+pub const CLOSE_PAIRING_DONE: u32 = 0x5044;
+
+/// Maximum UTF-8 bytes for ids, names, and messages in control payloads.
+pub const MAX_CONTROL_STRING: usize = 512;
+
+/// A launchable application from the host's app catalog (`apps.toml`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppEntry {
+    /// Stable identifier used in [`ControlMessage::LaunchApp`].
+    pub id: String,
+    /// Human-readable title for the client UI.
+    pub name: String,
+    /// Content fingerprint of the app's cover image (`0` = no cover). Clients
+    /// cache covers by `(id, cover_etag)` and only fetch on a change.
+    pub cover_etag: u64,
+}
+
+/// Image encoding of a cover served by [`ControlMessage::AppCoverChunk`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ImageFormat {
+    /// No image (the app has no cover).
+    #[default]
+    None = 0,
+    Jpeg = 1,
+    Png = 2,
+    Webp = 3,
+}
+
+impl ImageFormat {
+    /// Detect from magic bytes.
+    pub fn sniff(bytes: &[u8]) -> Self {
+        if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Self::Jpeg
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Self::Png
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Self::Webp
+        } else {
+            Self::None
+        }
+    }
+
+    /// File extension (without dot).
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::None => "bin",
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+            Self::Webp => "webp",
+        }
+    }
+}
+
+impl TryFrom<u8> for ImageFormat {
+    type Error = ProtocolError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::None),
+            1 => Ok(Self::Jpeg),
+            2 => Ok(Self::Png),
+            3 => Ok(Self::Webp),
+            _ => Err(ProtocolError::InvalidControlFrame("unknown image format")),
+        }
+    }
+}
+
+/// Cover bytes carried per [`ControlMessage::AppCoverChunk`] (fits one control frame).
+pub const MAX_COVER_CHUNK: usize = 3_584;
+
+/// Lifecycle state of the session's application.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum AppRunState {
+    /// No application has been launched in this session.
+    #[default]
+    Idle = 0,
+    Running = 1,
+    /// The application exited (`exit_code` is valid).
+    Exited = 2,
+    /// Launch or stop failed, or the request was refused (`message` explains).
+    Failed = 3,
+}
+
+impl TryFrom<u8> for AppRunState {
+    type Error = ProtocolError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Idle),
+            1 => Ok(Self::Running),
+            2 => Ok(Self::Exited),
+            3 => Ok(Self::Failed),
+            _ => Err(ProtocolError::InvalidControlFrame("unknown app run state")),
+        }
+    }
+}
+
+/// Application status inside the host session.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AppStatus {
+    /// Catalog id of the app this status describes (empty when none).
+    pub app_id: String,
+    pub state: AppRunState,
+    /// Process id while running (`0` otherwise).
+    pub pid: u32,
+    /// Exit code when [`AppRunState::Exited`].
+    pub exit_code: i32,
+    /// Human-readable detail for [`AppRunState::Failed`] (empty otherwise).
+    pub message: String,
+}
+
+/// Host session summary returned for [`ControlMessage::SessionQuery`].
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct SessionInfo {
+    /// `true` when this connection attached to a session that already existed
+    /// (the game kept running while the client was away).
+    pub resumed: bool,
+    /// `true` when the host runs an isolated headless desktop, so apps can be
+    /// launched; `false` for desktop capture modes.
+    pub can_launch_apps: bool,
+    /// Seconds the host keeps the session (and game) alive after a disconnect:
+    /// `0` = it ends on disconnect, `u32::MAX` = until `EndSession` / host shutdown.
+    pub linger_secs: u32,
+    pub app: AppStatus,
+}
+
 /// Control messages exchanged over the reliable bidirectional QUIC control stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlMessage {
@@ -143,6 +281,67 @@ pub enum ControlMessage {
         height: u16,
         refresh_mhz: u32,
     },
+    /// v2: ask for the current [`SessionInfo`] (resume state + running app).
+    SessionQuery,
+    /// v2: reply to [`Self::SessionQuery`].
+    SessionInfo(SessionInfo),
+    /// v2: ask for the host's app catalog.
+    ListApps,
+    /// v2: reply to [`Self::ListApps`].
+    AppList(Vec<AppEntry>),
+    /// v2: launch a catalog app in the session. Refused (`Failed`) while a
+    /// different app is running; send [`Self::StopApp`] first.
+    LaunchApp { app_id: String },
+    /// v2: stop the session's running app (the session itself stays up).
+    StopApp,
+    /// v2: reply to `LaunchApp`/`StopApp`, and pushed unsolicited by the host
+    /// whenever the app exits.
+    AppStatus(AppStatus),
+    /// v2: stop the app and tear the host session down now instead of letting
+    /// it linger. The host replies [`Self::SessionEnded`] and closes the
+    /// connection with [`CLOSE_SESSION_ENDED`].
+    EndSession,
+    /// v2: the host ended the session.
+    SessionEnded,
+    /// v2 pairing step 1 (client → host, first message of an unpaired
+    /// connection): the client shows a PIN to the user and starts SPAKE2 with it.
+    PairRequest {
+        client_name: String,
+        /// SPAKE2 (Ed25519 group) message of side A.
+        spake_msg: Vec<u8>,
+    },
+    /// v2 pairing step 2 (host → client), sent once the host user has entered
+    /// the PIN: SPAKE2 side-B message plus the host's key confirmation.
+    PairChallenge { spake_msg: Vec<u8>, confirm: [u8; 32] },
+    /// v2 pairing step 3 (client → host): client key confirmation.
+    PairConfirm { confirm: [u8; 32] },
+    /// v2 pairing outcome. On success the host has persisted the client
+    /// certificate; the client should pin the host fingerprint it saw.
+    PairResult { accepted: bool, reason: String },
+    /// v2: request an app's cover image. The host replies with one or more
+    /// [`Self::AppCoverChunk`]s back-to-back (no per-chunk round trip).
+    GetAppCover { app_id: String },
+    /// v2: a slice of a cover image. Complete when `offset + data.len() ==
+    /// total_len`; `total_len == 0` (with `format == None`) means "no cover".
+    AppCoverChunk {
+        app_id: String,
+        cover_etag: u64,
+        format: ImageFormat,
+        total_len: u32,
+        offset: u32,
+        data: Vec<u8>,
+    },
+}
+
+impl ControlMessage {
+    /// Messages the host may send at any time (not as a reply). Clients waiting
+    /// for a specific reply should process and skip these.
+    pub fn is_async_notification(&self) -> bool {
+        matches!(
+            self,
+            Self::StreamAdaptation { .. } | Self::AppStatus(_) | Self::SessionEnded
+        )
+    }
 }
 
 const TYPE_CLIENT_HELLO: u8 = 0x01;
@@ -161,6 +360,79 @@ const TYPE_WARP_OFFER: u8 = 0x0D;
 const TYPE_WARP_ACCEPT: u8 = 0x0E;
 const TYPE_VIRTUAL_OUTPUT_OFFER: u8 = 0x0F;
 const TYPE_VIRTUAL_OUTPUT_ACCEPT: u8 = 0x10;
+const TYPE_SESSION_QUERY: u8 = 0x11;
+const TYPE_SESSION_INFO: u8 = 0x12;
+const TYPE_LIST_APPS: u8 = 0x13;
+const TYPE_APP_LIST: u8 = 0x14;
+const TYPE_LAUNCH_APP: u8 = 0x15;
+const TYPE_STOP_APP: u8 = 0x16;
+const TYPE_APP_STATUS: u8 = 0x17;
+const TYPE_END_SESSION: u8 = 0x18;
+const TYPE_SESSION_ENDED: u8 = 0x19;
+const TYPE_PAIR_REQUEST: u8 = 0x1A;
+const TYPE_PAIR_CHALLENGE: u8 = 0x1B;
+const TYPE_PAIR_CONFIRM: u8 = 0x1C;
+const TYPE_PAIR_RESULT: u8 = 0x1D;
+const TYPE_GET_APP_COVER: u8 = 0x1E;
+const TYPE_APP_COVER_CHUNK: u8 = 0x1F;
+
+fn encode_str(s: &str, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
+    encode_bytes(s.as_bytes(), MAX_CONTROL_STRING, out)
+}
+
+fn encode_bytes(b: &[u8], max: usize, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
+    if b.len() > max {
+        return Err(ProtocolError::InvalidControlFrame("string/bytes field too long"));
+    }
+    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+    out.extend_from_slice(b);
+    Ok(())
+}
+
+fn read_bytes(buf: &[u8], off: &mut usize, max: usize) -> Result<Vec<u8>, ProtocolError> {
+    let len = read_u16(buf, off)? as usize;
+    if len > max {
+        return Err(ProtocolError::InvalidControlFrame("string/bytes field too long"));
+    }
+    let slice = buf
+        .get(*off..*off + len)
+        .ok_or(ProtocolError::InvalidControlFrame("truncated string/bytes"))?;
+    *off += len;
+    Ok(slice.to_vec())
+}
+
+fn read_str(buf: &[u8], off: &mut usize) -> Result<String, ProtocolError> {
+    String::from_utf8(read_bytes(buf, off, MAX_CONTROL_STRING)?).map_err(|_| ProtocolError::InvalidUtf8)
+}
+
+fn read_arr32(buf: &[u8], off: &mut usize) -> Result<[u8; 32], ProtocolError> {
+    let slice = buf
+        .get(*off..*off + 32)
+        .ok_or(ProtocolError::InvalidControlFrame("truncated 32-byte field"))?;
+    *off += 32;
+    Ok(slice.try_into().expect("32-byte slice"))
+}
+
+fn encode_app_status(st: &AppStatus, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
+    encode_str(&st.app_id, out)?;
+    out.push(st.state as u8);
+    out.extend_from_slice(&st.pid.to_le_bytes());
+    out.extend_from_slice(&st.exit_code.to_le_bytes());
+    encode_str(&st.message, out)
+}
+
+fn decode_app_status(buf: &[u8], off: &mut usize) -> Result<AppStatus, ProtocolError> {
+    Ok(AppStatus {
+        app_id: read_str(buf, off)?,
+        state: AppRunState::try_from(read_u8(buf, off)?)?,
+        pid: read_u32(buf, off)?,
+        exit_code: read_u32(buf, off)? as i32,
+        message: read_str(buf, off)?,
+    })
+}
+
+/// SPAKE2 messages are 33 bytes; leave headroom for other groups.
+const MAX_SPAKE_MSG: usize = 128;
 
 fn encode_video_config(cfg: &VideoStreamConfig, out: &mut Vec<u8>) {
     out.push(cfg.codec as u8);
@@ -398,6 +670,79 @@ impl ControlMessage {
                 payload.extend_from_slice(&refresh_mhz.to_le_bytes());
                 TYPE_VIRTUAL_OUTPUT_ACCEPT
             }
+            Self::SessionQuery => TYPE_SESSION_QUERY,
+            Self::SessionInfo(info) => {
+                payload.push(u8::from(info.resumed));
+                payload.push(u8::from(info.can_launch_apps));
+                payload.extend_from_slice(&info.linger_secs.to_le_bytes());
+                encode_app_status(&info.app, &mut payload)?;
+                TYPE_SESSION_INFO
+            }
+            Self::ListApps => TYPE_LIST_APPS,
+            Self::AppList(apps) => {
+                let count = u16::try_from(apps.len())
+                    .map_err(|_| ProtocolError::InvalidControlFrame("too many apps"))?;
+                payload.extend_from_slice(&count.to_le_bytes());
+                for app in apps {
+                    encode_str(&app.id, &mut payload)?;
+                    encode_str(&app.name, &mut payload)?;
+                    payload.extend_from_slice(&app.cover_etag.to_le_bytes());
+                }
+                TYPE_APP_LIST
+            }
+            Self::LaunchApp { app_id } => {
+                encode_str(app_id, &mut payload)?;
+                TYPE_LAUNCH_APP
+            }
+            Self::StopApp => TYPE_STOP_APP,
+            Self::AppStatus(st) => {
+                encode_app_status(st, &mut payload)?;
+                TYPE_APP_STATUS
+            }
+            Self::EndSession => TYPE_END_SESSION,
+            Self::SessionEnded => TYPE_SESSION_ENDED,
+            Self::PairRequest {
+                client_name,
+                spake_msg,
+            } => {
+                encode_str(client_name, &mut payload)?;
+                encode_bytes(spake_msg, MAX_SPAKE_MSG, &mut payload)?;
+                TYPE_PAIR_REQUEST
+            }
+            Self::PairChallenge { spake_msg, confirm } => {
+                encode_bytes(spake_msg, MAX_SPAKE_MSG, &mut payload)?;
+                payload.extend_from_slice(confirm);
+                TYPE_PAIR_CHALLENGE
+            }
+            Self::PairConfirm { confirm } => {
+                payload.extend_from_slice(confirm);
+                TYPE_PAIR_CONFIRM
+            }
+            Self::PairResult { accepted, reason } => {
+                payload.push(u8::from(*accepted));
+                encode_str(reason, &mut payload)?;
+                TYPE_PAIR_RESULT
+            }
+            Self::GetAppCover { app_id } => {
+                encode_str(app_id, &mut payload)?;
+                TYPE_GET_APP_COVER
+            }
+            Self::AppCoverChunk {
+                app_id,
+                cover_etag,
+                format,
+                total_len,
+                offset,
+                data,
+            } => {
+                encode_str(app_id, &mut payload)?;
+                payload.extend_from_slice(&cover_etag.to_le_bytes());
+                payload.push(*format as u8);
+                payload.extend_from_slice(&total_len.to_le_bytes());
+                payload.extend_from_slice(&offset.to_le_bytes());
+                encode_bytes(data, MAX_COVER_CHUNK, &mut payload)?;
+                TYPE_APP_COVER_CHUNK
+            }
         };
 
         if payload.len() > MAX_CONTROL_PAYLOAD {
@@ -507,6 +852,59 @@ impl ControlMessage {
                 height: read_u16(payload, &mut off)?,
                 refresh_mhz: read_u32(payload, &mut off)?,
             },
+            TYPE_SESSION_QUERY => Self::SessionQuery,
+            TYPE_SESSION_INFO => Self::SessionInfo(SessionInfo {
+                resumed: read_u8(payload, &mut off)? != 0,
+                can_launch_apps: read_u8(payload, &mut off)? != 0,
+                linger_secs: read_u32(payload, &mut off)?,
+                app: decode_app_status(payload, &mut off)?,
+            }),
+            TYPE_LIST_APPS => Self::ListApps,
+            TYPE_APP_LIST => {
+                let count = read_u16(payload, &mut off)? as usize;
+                let mut apps = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    apps.push(AppEntry {
+                        id: read_str(payload, &mut off)?,
+                        name: read_str(payload, &mut off)?,
+                        cover_etag: read_u64(payload, &mut off)?,
+                    });
+                }
+                Self::AppList(apps)
+            }
+            TYPE_LAUNCH_APP => Self::LaunchApp {
+                app_id: read_str(payload, &mut off)?,
+            },
+            TYPE_STOP_APP => Self::StopApp,
+            TYPE_APP_STATUS => Self::AppStatus(decode_app_status(payload, &mut off)?),
+            TYPE_END_SESSION => Self::EndSession,
+            TYPE_SESSION_ENDED => Self::SessionEnded,
+            TYPE_PAIR_REQUEST => Self::PairRequest {
+                client_name: read_str(payload, &mut off)?,
+                spake_msg: read_bytes(payload, &mut off, MAX_SPAKE_MSG)?,
+            },
+            TYPE_PAIR_CHALLENGE => Self::PairChallenge {
+                spake_msg: read_bytes(payload, &mut off, MAX_SPAKE_MSG)?,
+                confirm: read_arr32(payload, &mut off)?,
+            },
+            TYPE_PAIR_CONFIRM => Self::PairConfirm {
+                confirm: read_arr32(payload, &mut off)?,
+            },
+            TYPE_PAIR_RESULT => Self::PairResult {
+                accepted: read_u8(payload, &mut off)? != 0,
+                reason: read_str(payload, &mut off)?,
+            },
+            TYPE_GET_APP_COVER => Self::GetAppCover {
+                app_id: read_str(payload, &mut off)?,
+            },
+            TYPE_APP_COVER_CHUNK => Self::AppCoverChunk {
+                app_id: read_str(payload, &mut off)?,
+                cover_etag: read_u64(payload, &mut off)?,
+                format: ImageFormat::try_from(read_u8(payload, &mut off)?)?,
+                total_len: read_u32(payload, &mut off)?,
+                offset: read_u32(payload, &mut off)?,
+                data: read_bytes(payload, &mut off, MAX_COVER_CHUNK)?,
+            },
             other => return Err(ProtocolError::UnknownControlType(other)),
         };
 
@@ -599,6 +997,78 @@ mod tests {
                 ..Default::default()
             }),
             ControlMessage::WarpAccept(WarpStreamConfig::default()),
+            ControlMessage::SessionQuery,
+            ControlMessage::SessionInfo(SessionInfo {
+                resumed: true,
+                can_launch_apps: true,
+                linger_secs: 300,
+                app: AppStatus {
+                    app_id: "fh6".into(),
+                    state: AppRunState::Running,
+                    pid: 4242,
+                    exit_code: 0,
+                    message: String::new(),
+                },
+            }),
+            ControlMessage::ListApps,
+            ControlMessage::AppList(vec![
+                AppEntry {
+                    id: "desktop".into(),
+                    name: "Desktop".into(),
+                    cover_etag: 0,
+                },
+                AppEntry {
+                    id: "fh6".into(),
+                    name: "Forza Horizon 6 ✓".into(),
+                    cover_etag: 0xDEAD_BEEF_0123_4567,
+                },
+            ]),
+            ControlMessage::AppList(Vec::new()),
+            ControlMessage::LaunchApp {
+                app_id: "fh6".into(),
+            },
+            ControlMessage::StopApp,
+            ControlMessage::AppStatus(AppStatus {
+                app_id: "fh6".into(),
+                state: AppRunState::Exited,
+                pid: 0,
+                exit_code: -9,
+                message: "killed".into(),
+            }),
+            ControlMessage::EndSession,
+            ControlMessage::SessionEnded,
+            ControlMessage::PairRequest {
+                client_name: "PrismPlay iPhone".into(),
+                spake_msg: vec![7; 33],
+            },
+            ControlMessage::PairChallenge {
+                spake_msg: vec![9; 33],
+                confirm: [0xAB; 32],
+            },
+            ControlMessage::PairConfirm { confirm: [0xCD; 32] },
+            ControlMessage::PairResult {
+                accepted: false,
+                reason: "wrong PIN".into(),
+            },
+            ControlMessage::GetAppCover {
+                app_id: "fh6".into(),
+            },
+            ControlMessage::AppCoverChunk {
+                app_id: "fh6".into(),
+                cover_etag: 42,
+                format: ImageFormat::Jpeg,
+                total_len: 9_000,
+                offset: 3_584,
+                data: vec![0xAB; MAX_COVER_CHUNK],
+            },
+            ControlMessage::AppCoverChunk {
+                app_id: "none".into(),
+                cover_etag: 0,
+                format: ImageFormat::None,
+                total_len: 0,
+                offset: 0,
+                data: Vec::new(),
+            },
         ];
 
         for msg in msgs {
@@ -673,6 +1143,34 @@ mod tests {
         frame.extend_from_slice(&(payload.len() as u16).to_le_bytes());
         frame.extend_from_slice(&payload);
         assert!(ControlMessage::decode_full(&frame).is_err());
+    }
+
+    #[test]
+    fn oversized_strings_are_rejected_both_ways() {
+        let long = "x".repeat(MAX_CONTROL_STRING + 1);
+        assert!(ControlMessage::LaunchApp { app_id: long.clone() }.encode().is_err());
+        let mut frame = vec![TYPE_LAUNCH_APP];
+        let mut payload = ((MAX_CONTROL_STRING + 1) as u16).to_le_bytes().to_vec();
+        payload.extend_from_slice(long.as_bytes());
+        frame.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        frame.extend_from_slice(&payload);
+        assert!(ControlMessage::decode_full(&frame).is_err());
+        assert!(ControlMessage::AppStatus(AppStatus::default()).is_async_notification());
+        assert_eq!(ImageFormat::sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), ImageFormat::Jpeg);
+        assert_eq!(ImageFormat::sniff(b"\x89PNG\r\n\x1a\nrest"), ImageFormat::Png);
+        assert_eq!(ImageFormat::sniff(b"RIFF\0\0\0\0WEBPVP8 "), ImageFormat::Webp);
+        assert_eq!(ImageFormat::sniff(b"GIF89a"), ImageFormat::None);
+        // A full chunk plus the longest id still fits one control frame.
+        let big = ControlMessage::AppCoverChunk {
+            app_id: "x".repeat(64),
+            cover_etag: 1,
+            format: ImageFormat::Png,
+            total_len: 1,
+            offset: 0,
+            data: vec![0; MAX_COVER_CHUNK],
+        };
+        assert!(big.encode().is_ok());
+        assert!(!ControlMessage::VideoAccept(VideoStreamConfig::default()).is_async_notification());
     }
 
     #[test]

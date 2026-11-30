@@ -9,7 +9,7 @@
 //! - [`CwSession`]: managed QUIC/mTLS transport runtime (`ClientEndpoint`, RFC 9221
 //!   datagrams, TOFU fingerprint verification, and `NWPathMonitor` socket rebinding).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{c_char, CStr, CString};
 use std::net::SocketAddr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -19,9 +19,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use cellwarp_client::ring_buffer::DEFAULT_RING_CAPACITY;
 use cellwarp_client::{
-    ClientError, ClientSession, ClientSessionConfig, ClientWarpController, FrameReassembler,
-    InputRingBuffer, InputTransmitter, WarpRenderParams,
+    ClientError, ClientSession, ClientSessionConfig, ClientWarpController, DecodedFrameMeta,
+    FrameReassembler, InputRingBuffer, InputTransmitter, WarpRenderParams,
 };
+use cellwarp_protocol::control::{AppStatus, ControlMessage, VirtualOutputMode};
 use cellwarp_protocol::input::InputState;
 use cellwarp_protocol::video::{PixelFormat, RoiPreset, VideoCodec, VideoStreamConfig, WarpStreamConfig};
 use cellwarp_protocol::wire::{
@@ -29,7 +30,7 @@ use cellwarp_protocol::wire::{
     UplinkInputDatagram, UplinkNetworkFeedbackDatagram,
 };
 use cellwarp_transport::{
-    CertFingerprint, ClientEndpoint, ControlChannel, DeviceIdentity, TransportError,
+    CertFingerprint, ClientEndpoint, ControlSender, DeviceIdentity, TransportError,
 };
 
 /// Status code returned by every falling CellWarp FFI call.
@@ -45,6 +46,13 @@ pub enum CwStatus {
     ClientError = 6,
     NoData = 7,
     Panic = 8,
+    /// The host does not know this device: run [`cw_session_pair`] first.
+    NotPaired = 9,
+    /// Pairing was rejected, timed out, or the PIN did not match.
+    PairingFailed = 10,
+    /// The request was refused (e.g. `LaunchApp` while another app runs);
+    /// details are in the returned status.
+    Refused = 11,
 }
 
 /// 16-bit full-range controller snapshot matching `cellwarp_protocol::input::InputState`.
@@ -172,6 +180,10 @@ pub struct CwEncodedFrame {
     pub client_recv_ts_us: u32,
     pub fec_recovered_slices: u16,
     pub flags: u8,
+    /// Reference chain intact (see `EncodedVideoFrame::chain_clean`). Do NOT
+    /// decode frames where this is `false`; keep presenting (and warping) the
+    /// last clean frame until a recovery/IDR frame restores the chain.
+    pub chain_clean: bool,
     pub data_ptr: *mut u8,
     pub data_len: usize,
 }
@@ -247,12 +259,144 @@ pub struct CwClientCore {
 }
 
 /// Managed QUIC/mTLS transport session with dedicated multi-thread Tokio reactor.
+///
+/// A background task owns the control stream's receive half (stream reads are
+/// not cancel-safe, so nothing else may read it); replies and host
+/// notifications arrive through `ctrl_rx`.
 pub struct CwSession {
     runtime: tokio::runtime::Runtime,
     endpoint: ClientEndpoint,
     conn: quinn::Connection,
-    _control: ControlChannel,
+    ctrl_tx: tokio::sync::Mutex<ControlSender>,
+    ctrl_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ControlMessage>>,
+    /// Notifications set aside while a request waited for its reply.
+    events: std::sync::Mutex<VecDeque<ControlMessage>>,
     is_ipv6: bool,
+}
+
+/// App lifecycle state (`cellwarp_protocol::control::AppRunState`).
+pub const CW_APP_IDLE: u8 = 0;
+pub const CW_APP_RUNNING: u8 = 1;
+pub const CW_APP_EXITED: u8 = 2;
+pub const CW_APP_FAILED: u8 = 3;
+
+/// App status. Free the strings with [`cw_app_status_free`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwAppStatus {
+    /// Catalog id (`""` when no app).
+    pub app_id: *mut c_char,
+    /// `CW_APP_*`.
+    pub state: u8,
+    pub pid: u32,
+    pub exit_code: i32,
+    /// Detail for `CW_APP_FAILED` (`""` otherwise).
+    pub message: *mut c_char,
+}
+
+impl CwAppStatus {
+    const EMPTY: Self = Self {
+        app_id: std::ptr::null_mut(),
+        state: 0,
+        pid: 0,
+        exit_code: 0,
+        message: std::ptr::null_mut(),
+    };
+
+    fn from_status(st: &AppStatus) -> Self {
+        Self {
+            app_id: into_c_string(&st.app_id),
+            state: st.state as u8,
+            pid: st.pid,
+            exit_code: st.exit_code,
+            message: into_c_string(&st.message),
+        }
+    }
+}
+
+/// Host session summary from [`cw_session_query`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwSessionInfo {
+    /// This connection resumed a session that was already running.
+    pub resumed: bool,
+    /// Apps can be launched (host runs an isolated headless desktop).
+    pub can_launch_apps: bool,
+    /// Seconds the host keeps the session after a disconnect
+    /// (`0` = ends on disconnect, `UINT32_MAX` = until ended).
+    pub linger_secs: u32,
+    pub app: CwAppStatus,
+}
+
+/// One catalog entry from [`cw_session_list_apps`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwAppEntry {
+    pub id: *mut c_char,
+    pub name: *mut c_char,
+    /// Cover fingerprint (`0` = no cover); cache covers by `(id, cover_etag)`
+    /// and call [`cw_session_get_app_cover`] only when it changed.
+    pub cover_etag: u64,
+}
+
+/// Cover image formats (`CwAppCover.format`).
+pub const CW_IMAGE_NONE: u8 = 0;
+pub const CW_IMAGE_JPEG: u8 = 1;
+pub const CW_IMAGE_PNG: u8 = 2;
+pub const CW_IMAGE_WEBP: u8 = 3;
+
+/// A cover image from [`cw_session_get_app_cover`]; free with [`cw_app_cover_free`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwAppCover {
+    /// `CW_IMAGE_*` (`CW_IMAGE_NONE` with `data_len == 0` = the app has no cover).
+    pub format: u8,
+    pub cover_etag: u64,
+    pub data_ptr: *mut u8,
+    pub data_len: usize,
+}
+
+/// Event kinds returned by [`cw_session_poll_event`].
+pub const CW_EVENT_APP_STATUS: u8 = 1;
+pub const CW_EVENT_STREAM_ADAPTATION: u8 = 2;
+pub const CW_EVENT_SESSION_ENDED: u8 = 3;
+pub const CW_EVENT_CONNECTION_CLOSED: u8 = 4;
+
+/// QUIC close codes reported with `CW_EVENT_CONNECTION_CLOSED`
+/// (mirroring `cellwarp_protocol::control::CLOSE_*`).
+pub const CW_CLOSE_NOT_PAIRED: u32 = cellwarp_protocol::control::CLOSE_NOT_PAIRED;
+pub const CW_CLOSE_SUPERSEDED: u32 = cellwarp_protocol::control::CLOSE_SUPERSEDED;
+pub const CW_CLOSE_SESSION_ENDED: u32 = cellwarp_protocol::control::CLOSE_SESSION_ENDED;
+
+/// Asynchronous host notification. Free `app` with [`cw_app_status_free`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwSessionEvent {
+    /// `CW_EVENT_*`.
+    pub kind: u8,
+    /// Valid for `CW_EVENT_APP_STATUS`.
+    pub app: CwAppStatus,
+    /// Valid for `CW_EVENT_STREAM_ADAPTATION`.
+    pub target_fps: u16,
+    pub target_bitrate_kbps: u32,
+    pub fec_ratio_permille: u16,
+    /// Valid for `CW_EVENT_CONNECTION_CLOSED`: application close code
+    /// (`CW_CLOSE_*`), or `0` for transport-level loss. Do not auto-reconnect
+    /// after `CW_CLOSE_SUPERSEDED` or `CW_CLOSE_SESSION_ENDED`.
+    pub close_code: u32,
+}
+
+fn into_c_string(s: &str) -> *mut c_char {
+    CString::new(s.replace('\0', ""))
+        .expect("NUL bytes removed")
+        .into_raw()
+}
+
+unsafe fn free_c_string(p: &mut *mut c_char) {
+    if !p.is_null() {
+        drop(CString::from_raw(*p));
+        *p = std::ptr::null_mut();
+    }
 }
 
 fn guard_ffi<F>(f: F) -> CwStatus
@@ -335,6 +479,8 @@ fn map_client_error(err: &ClientError) -> CwStatus {
         }
         ClientError::Transport(_) | ClientError::Datagram(_) => CwStatus::TransportError,
         ClientError::UnexpectedControlMessage(_) => CwStatus::ClientError,
+        ClientError::Pairing(_) => CwStatus::PairingFailed,
+        ClientError::NotPaired(_) => CwStatus::NotPaired,
     }
 }
 
@@ -541,6 +687,7 @@ pub unsafe extern "C" fn cw_core_push_video_slice(
             client_recv_ts_us: frame.client_recv_ts_us,
             fec_recovered_slices: frame.fec_recovered_slices,
             flags: frame.flags,
+            chain_clean: frame.chain_clean,
             data_ptr,
             data_len,
         };
@@ -576,6 +723,45 @@ pub unsafe extern "C" fn cw_core_notify_decode_error(core: *mut CwClientCore) ->
         }
         (*core).reassembler.note_decode_error();
         Ok(())
+    }))
+}
+
+/// Serialize the 24-byte per-frame feedback datagram (`0x03`) for a frame the
+/// decoder output successfully; send it with [`cw_session_send_datagram`].
+///
+/// Send one for **every** decoded frame: frames with an intact reference chain
+/// carry `FEEDBACK_FLAG_REF_CLEAN`, which lets the host answer a later loss
+/// with a small recovery P-frame instead of an IDR. Only `frame`'s metadata is
+/// read, so this may be called after [`cw_encoded_frame_free`].
+///
+/// # Safety
+/// `core`, `frame`, `out_buf`, and `out_len` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_build_frame_feedback(
+    core: *mut CwClientCore,
+    frame: *const CwEncodedFrame,
+    client_decode_ts_us: u32,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || frame.is_null() || out_buf.is_null() || out_len.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let f = &*frame;
+        let meta = DecodedFrameMeta {
+            frame_id: f.frame_id,
+            ack_input_seq: f.ack_input_seq,
+            host_encode_ts_us: f.host_encode_ts_us,
+            client_recv_ts_us: f.client_recv_ts_us,
+            client_decode_ts_us,
+            width: 0,
+            height: 0,
+            pixel_format: PixelFormat::Nv12,
+        };
+        let fb = (*core).reassembler.build_feedback(&meta, false);
+        copy_to_out_buf(fb.as_wire_bytes(), out_buf, out_cap, out_len)
     }))
 }
 
@@ -795,16 +981,31 @@ pub unsafe extern "C" fn cw_session_connect(
                     .handshake(&mut ctrl)
                     .await
                     .map_err(|e| map_client_error(&e))?;
-                let accepted_video = ClientSession::negotiate_video(&mut ctrl, video_offer)
-                    .await
-                    .map_err(|e| map_client_error(&e))?;
+                // Warp first: the host sizes the virtual output (overscan) and the
+                // pipeline from the negotiated warp when the video offer arrives.
                 let accepted_warp = ClientSession::negotiate_warp(&mut ctrl, warp_offer)
                     .await
                     .map_err(|e| map_client_error(&e))?;
+                let accepted_video = ClientSession::negotiate_video(&mut ctrl, video_offer)
+                    .await
+                    .map_err(|e| map_client_error(&e))?;
+                let (ctrl_tx, mut ctrl_rx) = ctrl
+                    .into_split()
+                    .await
+                    .map_err(|e| map_transport_error(&e))?;
+                let (fwd_tx, fwd_rx) = tokio::sync::mpsc::channel::<ControlMessage>(64);
+                tokio::spawn(async move {
+                    while let Ok(msg) = ctrl_rx.recv().await {
+                        if fwd_tx.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let control = (ctrl_tx, fwd_rx);
                 Ok::<_, CwStatus>((
                     endpoint,
                     quic_conn,
-                    ctrl,
+                    control,
                     hello,
                     accepted_video,
                     accepted_warp,
@@ -822,7 +1023,9 @@ pub unsafe extern "C" fn cw_session_connect(
             runtime,
             endpoint,
             conn: quic_conn,
-            _control: control,
+            ctrl_tx: tokio::sync::Mutex::new(control.0),
+            ctrl_rx: tokio::sync::Mutex::new(control.1),
+            events: std::sync::Mutex::new(VecDeque::new()),
             is_ipv6,
         });
         *out_session = Box::into_raw(session);
@@ -931,6 +1134,528 @@ pub unsafe extern "C" fn cw_session_disconnect(session: *mut CwSession) {
     }));
 }
 
+impl CwSession {
+    fn push_event(&self, msg: ControlMessage) {
+        if let Ok(mut q) = self.events.lock() {
+            if q.len() >= 64 {
+                q.pop_front();
+            }
+            q.push_back(msg);
+        }
+    }
+
+    /// Send `msg` and wait for the reply `pick` accepts, setting notifications
+    /// aside for [`cw_session_poll_event`]. Serialized with other control calls.
+    fn request(
+        &self,
+        msg: Option<ControlMessage>,
+        timeout_ms: u32,
+        pick: impl Fn(&ControlMessage) -> bool,
+    ) -> Result<ControlMessage, CwStatus> {
+        self.runtime.block_on(async {
+            let mut rx = self.ctrl_rx.lock().await;
+            if let Some(msg) = msg {
+                self.ctrl_tx
+                    .lock()
+                    .await
+                    .send(&msg)
+                    .await
+                    .map_err(|e| map_transport_error(&e))?;
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms.max(1)));
+            loop {
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
+                    Err(_) => return Err(CwStatus::NoData),
+                    Ok(None) => return Err(CwStatus::TransportError),
+                    Ok(Some(m)) if pick(&m) => return Ok(m),
+                    Ok(Some(m)) => self.push_event(m),
+                }
+            }
+        })
+    }
+}
+
+/// Generate a random 6-digit pairing PIN to show the user (free with [`cw_string_free`]).
+#[no_mangle]
+pub extern "C" fn cw_pair_generate_pin() -> *mut c_char {
+    catch_unwind(|| into_c_string(&cellwarp_transport::pairing::generate_pin()))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Pair this device with a host (Sunshine-style): show `pin` to the user, who
+/// runs `cellwarp-host pair` on the host and types it. Blocks until the host
+/// user acts, the request expires, or `timeout_ms` passes.
+///
+/// Uses `config`'s address, names, and client identity; video/warp fields are
+/// ignored. If `config.expected_host_fingerprint` is set the host must match
+/// it, otherwise the fingerprint seen on the connection is trusted for this
+/// exchange (SPAKE2 binds it to the PIN, so a man-in-the-middle fails). On
+/// success `*out_host_fingerprint` receives the host fingerprint to persist
+/// and pass as `expected_host_fingerprint` from now on (free with
+/// [`cw_string_free`]).
+///
+/// Returns [`CwStatus::PairingFailed`] for a rejected/expired request or wrong PIN.
+///
+/// # Safety
+/// `config`, `pin`, and `out_host_fingerprint` must be valid non-null pointers;
+/// strings must be NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_pair(
+    config: *const CwSessionConfig,
+    pin: *const c_char,
+    timeout_ms: u32,
+    out_host_fingerprint: *mut *mut c_char,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if config.is_null() || out_host_fingerprint.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_host_fingerprint = std::ptr::null_mut();
+        let cfg = &*config;
+        let pin = cstr_to_str(pin)?;
+        let host_addr: SocketAddr = cstr_to_str(cfg.host_addr)?
+            .parse()
+            .map_err(|_| CwStatus::TransportError)?;
+        let server_name = cstr_to_str(cfg.server_name)?;
+        let client_name = cstr_to_str(cfg.client_name)?;
+        let identity = DeviceIdentity::from_pem(cstr_to_str(cfg.client_cert_pem)?, cstr_to_str(cfg.client_key_pem)?)
+            .map_err(|e| map_transport_error(&e))?;
+        let (trusted, trust_any) = match optional_cstr_to_str(cfg.expected_host_fingerprint)? {
+            Some(fp) => (
+                HashSet::from([CertFingerprint::from_str(fp).map_err(|e| map_transport_error(&e))?]),
+                false,
+            ),
+            None => (HashSet::new(), true),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| CwStatus::TransportError)?;
+        let bind_addr: SocketAddr = if host_addr.is_ipv6() {
+            "[::]:0".parse().expect("valid IPv6 unspecified socket")
+        } else {
+            "0.0.0.0:0".parse().expect("valid IPv4 unspecified socket")
+        };
+        let host_fp = runtime.block_on(async {
+            let endpoint = ClientEndpoint::bind(bind_addr, &identity, trusted, trust_any)
+                .map_err(|e| map_transport_error(&e))?;
+            let result = async {
+                let conn = endpoint
+                    .connect(host_addr, server_name)
+                    .await
+                    .map_err(|e| map_transport_error(&e))?;
+                let host_fp = conn.peer_fingerprint().ok_or(CwStatus::TransportError)?;
+                let (quic, mut ctrl) = conn.split();
+                let outcome = tokio::time::timeout(
+                    Duration::from_millis(u64::from(timeout_ms.max(1))),
+                    ClientSession::pair(&mut ctrl, client_name, pin, identity.fingerprint, host_fp),
+                )
+                .await;
+                quic.close(0u32.into(), b"pairing done");
+                match outcome {
+                    Err(_) => Err(CwStatus::NoData),
+                    Ok(Err(e)) => Err(map_client_error(&e)),
+                    Ok(Ok(())) => Ok(host_fp),
+                }
+            }
+            .await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            endpoint.close();
+            result
+        })?;
+        *out_host_fingerprint = into_c_string(&host_fp.to_string());
+        Ok(())
+    }))
+}
+
+/// Release the strings inside a [`CwAppStatus`] (safe on zeroed/freed values).
+///
+/// # Safety
+/// `status` must be null or point to a status filled by this library.
+#[no_mangle]
+pub unsafe extern "C" fn cw_app_status_free(status: *mut CwAppStatus) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(st) = status.as_mut() {
+            free_c_string(&mut st.app_id);
+            free_c_string(&mut st.message);
+        }
+    }));
+}
+
+/// Ask whether this connection resumed a running host session and which app runs.
+/// Free `out_info->app` with [`cw_app_status_free`].
+///
+/// # Safety
+/// `session` and `out_info` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_query(
+    session: *mut CwSession,
+    timeout_ms: u32,
+    out_info: *mut CwSessionInfo,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_info.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let reply = (*session).request(Some(ControlMessage::SessionQuery), timeout_ms, |m| {
+            matches!(m, ControlMessage::SessionInfo(_))
+        })?;
+        let ControlMessage::SessionInfo(info) = reply else {
+            return Err(CwStatus::ClientError);
+        };
+        *out_info = CwSessionInfo {
+            resumed: info.resumed,
+            can_launch_apps: info.can_launch_apps,
+            linger_secs: info.linger_secs,
+            app: CwAppStatus::from_status(&info.app),
+        };
+        Ok(())
+    }))
+}
+
+/// Fetch the host app catalog. Free with [`cw_app_list_free`].
+///
+/// # Safety
+/// `session`, `out_apps`, and `out_count` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_list_apps(
+    session: *mut CwSession,
+    timeout_ms: u32,
+    out_apps: *mut *mut CwAppEntry,
+    out_count: *mut usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_apps.is_null() || out_count.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_apps = std::ptr::null_mut();
+        *out_count = 0;
+        let reply = (*session).request(Some(ControlMessage::ListApps), timeout_ms, |m| {
+            matches!(m, ControlMessage::AppList(_))
+        })?;
+        let ControlMessage::AppList(apps) = reply else {
+            return Err(CwStatus::ClientError);
+        };
+        let entries: Box<[CwAppEntry]> = apps
+            .iter()
+            .map(|a| CwAppEntry {
+                id: into_c_string(&a.id),
+                name: into_c_string(&a.name),
+                cover_etag: a.cover_etag,
+            })
+            .collect();
+        *out_count = entries.len();
+        *out_apps = Box::into_raw(entries) as *mut CwAppEntry;
+        Ok(())
+    }))
+}
+
+/// Free a list returned by [`cw_session_list_apps`].
+///
+/// # Safety
+/// `apps`/`count` must come from [`cw_session_list_apps`] (or be null/0).
+#[no_mangle]
+pub unsafe extern "C" fn cw_app_list_free(apps: *mut CwAppEntry, count: usize) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if apps.is_null() {
+            return;
+        }
+        let mut boxed = Box::from_raw(std::ptr::slice_from_raw_parts_mut(apps, count));
+        for e in boxed.iter_mut() {
+            free_c_string(&mut e.id);
+            free_c_string(&mut e.name);
+        }
+    }));
+}
+
+/// Download an app's cover image (portrait). Blocks up to `timeout_ms` while
+/// the host streams it (~230 KB for a 600x900 JPEG). Fetch while browsing,
+/// not mid-stream. Free with [`cw_app_cover_free`].
+///
+/// # Safety
+/// `session`, `app_id`, and `out_cover` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_get_app_cover(
+    session: *mut CwSession,
+    app_id: *const c_char,
+    timeout_ms: u32,
+    out_cover: *mut CwAppCover,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_cover.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_cover = CwAppCover {
+            format: CW_IMAGE_NONE,
+            cover_etag: 0,
+            data_ptr: std::ptr::null_mut(),
+            data_len: 0,
+        };
+        let app_id = cstr_to_str(app_id)?.to_string();
+        let session = &*session;
+        let wanted = app_id.clone();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut first = true;
+        loop {
+            let msg = if first {
+                first = false;
+                session.request(
+                    Some(ControlMessage::GetAppCover { app_id: app_id.clone() }),
+                    timeout_ms,
+                    |m| matches!(m, ControlMessage::AppCoverChunk { app_id, .. } if *app_id == wanted),
+                )?
+            } else {
+                session.request(None, timeout_ms, |m| {
+                    matches!(m, ControlMessage::AppCoverChunk { app_id, .. } if *app_id == wanted)
+                })?
+            };
+            let ControlMessage::AppCoverChunk {
+                cover_etag,
+                format,
+                total_len,
+                offset,
+                data,
+                ..
+            } = msg
+            else {
+                return Err(CwStatus::ClientError);
+            };
+            if total_len == 0 {
+                return Ok(());
+            }
+            if offset as usize != buf.len() {
+                return Err(CwStatus::ProtocolError);
+            }
+            buf.extend_from_slice(&data);
+            if buf.len() >= total_len as usize {
+                buf.truncate(total_len as usize);
+                let (ptr, len) = box_slice_into_raw(buf);
+                *out_cover = CwAppCover {
+                    format: format as u8,
+                    cover_etag,
+                    data_ptr: ptr,
+                    data_len: len,
+                };
+                return Ok(());
+            }
+        }
+    }))
+}
+
+/// Free the bytes of a [`CwAppCover`].
+///
+/// # Safety
+/// `cover` must be null or filled by [`cw_session_get_app_cover`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_app_cover_free(cover: *mut CwAppCover) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(c) = cover.as_mut() {
+            free_boxed_slice(c.data_ptr, c.data_len);
+            c.data_ptr = std::ptr::null_mut();
+            c.data_len = 0;
+        }
+    }));
+}
+
+fn app_status_request(
+    session: &CwSession,
+    msg: ControlMessage,
+    timeout_ms: u32,
+    out_status: *mut CwAppStatus,
+) -> Result<(), CwStatus> {
+    let reply = session.request(Some(msg), timeout_ms, |m| matches!(m, ControlMessage::AppStatus(_)))?;
+    let ControlMessage::AppStatus(st) = reply else {
+        return Err(CwStatus::ClientError);
+    };
+    // SAFETY: caller checked `out_status` is non-null.
+    unsafe {
+        *out_status = CwAppStatus::from_status(&st);
+    }
+    if st.state == cellwarp_protocol::control::AppRunState::Failed {
+        Err(CwStatus::Refused)
+    } else {
+        Ok(())
+    }
+}
+
+/// Launch catalog app `app_id` in the host session. Returns
+/// [`CwStatus::Refused`] (with details in `*out_status`) if it could not start,
+/// e.g. while another app is running. Free `*out_status` with [`cw_app_status_free`].
+///
+/// # Safety
+/// `session`, `app_id`, and `out_status` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_launch_app(
+    session: *mut CwSession,
+    app_id: *const c_char,
+    timeout_ms: u32,
+    out_status: *mut CwAppStatus,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_status.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_status = CwAppStatus::EMPTY;
+        let app_id = cstr_to_str(app_id)?.to_string();
+        app_status_request(&*session, ControlMessage::LaunchApp { app_id }, timeout_ms, out_status)
+    }))
+}
+
+/// Stop the host session's running app (the session stays up).
+///
+/// # Safety
+/// `session` and `out_status` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_stop_app(
+    session: *mut CwSession,
+    timeout_ms: u32,
+    out_status: *mut CwAppStatus,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_status.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_status = CwAppStatus::EMPTY;
+        app_status_request(&*session, ControlMessage::StopApp, timeout_ms, out_status)
+    }))
+}
+
+/// End the host session now (stops the app; the host then closes the
+/// connection). Call [`cw_session_disconnect`] afterwards. Plain
+/// `cw_session_disconnect` instead leaves the game running for a later resume.
+///
+/// # Safety
+/// `session` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_end(session: *mut CwSession, timeout_ms: u32) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        (*session)
+            .request(Some(ControlMessage::EndSession), timeout_ms, |m| {
+                matches!(m, ControlMessage::SessionEnded)
+            })
+            .map(|_| ())
+    }))
+}
+
+/// Ask the host to size its virtual display to the panel (nominal `width` x
+/// `height` before overscan, `refresh_mhz` e.g. `120000` for ProMotion). The
+/// host applies the overscan negotiated via warp (`overscan_percent` must be
+/// `0..=10` but is otherwise advisory). The applied, overscanned output size
+/// and refresh are written back; `0x0` means the host has no headless display.
+///
+/// # Safety
+/// `session` and all `out_*` pointers must be valid and non-null.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_offer_virtual_output(
+    session: *mut CwSession,
+    width: u16,
+    height: u16,
+    refresh_mhz: u32,
+    overscan_percent: u8,
+    timeout_ms: u32,
+    out_width: *mut u16,
+    out_height: *mut u16,
+    out_refresh_mhz: *mut u32,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_width.is_null() || out_height.is_null() || out_refresh_mhz.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let mode = VirtualOutputMode {
+            width,
+            height,
+            refresh_mhz,
+            overscan_pct: overscan_percent,
+        };
+        mode.validate().map_err(|_| CwStatus::ProtocolError)?;
+        let reply = (*session).request(Some(ControlMessage::VirtualOutputOffer(mode)), timeout_ms, |m| {
+            matches!(m, ControlMessage::VirtualOutputAccept { .. })
+        })?;
+        if let ControlMessage::VirtualOutputAccept {
+            width,
+            height,
+            refresh_mhz,
+        } = reply
+        {
+            *out_width = width;
+            *out_height = height;
+            *out_refresh_mhz = refresh_mhz;
+        }
+        Ok(())
+    }))
+}
+
+/// Wait up to `timeout_ms` for the next host notification (app exited,
+/// bitrate/fps adaptation, session ended, connection closed). Returns
+/// [`CwStatus::NoData`] when none arrived. Poll this from a background thread
+/// (it shares a lock with the other control calls, so keep `timeout_ms` short,
+/// e.g. 100–250 ms). Free `out_event->app` with [`cw_app_status_free`].
+///
+/// # Safety
+/// `session` and `out_event` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_poll_event(
+    session: *mut CwSession,
+    timeout_ms: u32,
+    out_event: *mut CwSessionEvent,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_event.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let session = &*session;
+        let mut ev = CwSessionEvent {
+            kind: 0,
+            app: CwAppStatus::EMPTY,
+            target_fps: 0,
+            target_bitrate_kbps: 0,
+            fec_ratio_permille: 0,
+            close_code: 0,
+        };
+        let queued = session.events.lock().ok().and_then(|mut q| q.pop_front());
+        let msg = match queued {
+            Some(m) => Some(m),
+            None => match session.request(None, timeout_ms, |m| m.is_async_notification()) {
+                Ok(m) => Some(m),
+                Err(CwStatus::NoData) => None,
+                Err(_) => None,
+            },
+        };
+        match msg {
+            Some(ControlMessage::AppStatus(st)) => {
+                ev.kind = CW_EVENT_APP_STATUS;
+                ev.app = CwAppStatus::from_status(&st);
+            }
+            Some(ControlMessage::StreamAdaptation {
+                target_fps,
+                target_bitrate_kbps,
+                fec_ratio_permille,
+            }) => {
+                ev.kind = CW_EVENT_STREAM_ADAPTATION;
+                ev.target_fps = target_fps;
+                ev.target_bitrate_kbps = target_bitrate_kbps;
+                ev.fec_ratio_permille = fec_ratio_permille;
+            }
+            Some(ControlMessage::SessionEnded) => ev.kind = CW_EVENT_SESSION_ENDED,
+            Some(_) => return Err(CwStatus::NoData),
+            None => match session.conn.close_reason() {
+                Some(reason) => {
+                    ev.kind = CW_EVENT_CONNECTION_CLOSED;
+                    if let quinn::ConnectionError::ApplicationClosed(app) = reason {
+                        ev.close_code = u32::try_from(app.error_code.into_inner()).unwrap_or(0);
+                    }
+                }
+                None => return Err(CwStatus::NoData),
+            },
+        }
+        *out_event = ev;
+        Ok(())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
@@ -947,6 +1672,37 @@ mod tests {
     use cellwarp_transport::HostEndpoint;
 
     use super::*;
+
+    /// Mirrors `sizeof`/`offsetof` of `include/cellwarp_ffi.h` on 64-bit targets
+    /// (aarch64-apple-ios, x86_64-linux); update both together.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn ffi_struct_layouts_match_c_header() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<CwEncodedFrame>(), 40);
+        assert_eq!(offset_of!(CwEncodedFrame, chain_clean), 19);
+        assert_eq!(offset_of!(CwEncodedFrame, data_ptr), 24);
+        assert_eq!(size_of::<CwAppStatus>(), 32);
+        assert_eq!(offset_of!(CwAppStatus, state), 8);
+        assert_eq!(offset_of!(CwAppStatus, pid), 12);
+        assert_eq!(offset_of!(CwAppStatus, message), 24);
+        assert_eq!(size_of::<CwSessionInfo>(), 40);
+        assert_eq!(offset_of!(CwSessionInfo, app), 8);
+        assert_eq!(size_of::<CwSessionEvent>(), 56);
+        assert_eq!(offset_of!(CwSessionEvent, app), 8);
+        assert_eq!(offset_of!(CwSessionEvent, target_fps), 40);
+        assert_eq!(offset_of!(CwSessionEvent, target_bitrate_kbps), 44);
+        assert_eq!(offset_of!(CwSessionEvent, fec_ratio_permille), 48);
+        assert_eq!(offset_of!(CwSessionEvent, close_code), 52);
+        assert_eq!(size_of::<CwAppEntry>(), 24);
+        assert_eq!(offset_of!(CwAppEntry, cover_etag), 16);
+        assert_eq!(size_of::<CwAppCover>(), 32);
+        assert_eq!(offset_of!(CwAppCover, cover_etag), 8);
+        assert_eq!(offset_of!(CwAppCover, data_ptr), 16);
+        assert_eq!(size_of::<CwSessionConfig>(), 80);
+        assert_eq!(size_of::<CwVideoConfig>(), 16);
+        assert_eq!(size_of::<CwWarpConfig>(), 10);
+    }
 
     #[test]
     fn ffi_identity_generate_roundtrip() {
@@ -1314,15 +2070,15 @@ mod tests {
                 }
 
                 match ctrl.recv().await.unwrap() {
-                    ControlMessage::VideoOffer(v) => {
-                        ctrl.send(&ControlMessage::VideoAccept(v)).await.unwrap();
+                    ControlMessage::WarpOffer(w) => {
+                        ctrl.send(&ControlMessage::WarpAccept(w)).await.unwrap();
                     }
                     other => panic!("unexpected msg: {other:?}"),
                 }
 
                 match ctrl.recv().await.unwrap() {
-                    ControlMessage::WarpOffer(w) => {
-                        ctrl.send(&ControlMessage::WarpAccept(w)).await.unwrap();
+                    ControlMessage::VideoOffer(v) => {
+                        ctrl.send(&ControlMessage::VideoAccept(v)).await.unwrap();
                     }
                     other => panic!("unexpected msg: {other:?}"),
                 }
@@ -1387,7 +2143,7 @@ mod tests {
                 CwStatus::Ok
             );
             assert!(!session.is_null());
-            assert_eq!(negotiated.protocol_version, 1);
+            assert_eq!(negotiated.protocol_version, cellwarp_protocol::wire::PROTOCOL_VERSION);
             assert_eq!(negotiated.max_datagram_payload, 1180);
             assert_eq!(negotiated.video.max_datagram_payload, 1180);
             assert_eq!(negotiated.negotiated_input_rate_hz, 250);

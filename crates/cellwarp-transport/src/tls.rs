@@ -1,7 +1,8 @@
 //! Mutual TLS 1.3 (mTLS) configuration with pinned SHA-256 certificate fingerprints.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{ring::default_provider, verify_tls13_signature, CryptoProvider};
@@ -72,10 +73,67 @@ impl ServerCertVerifier for PinnedServerCertVerifier {
     }
 }
 
+/// Live set of client certificates the host accepts, shared between the TLS
+/// verifier and the host daemon so pairing takes effect without a restart.
+#[derive(Debug, Default)]
+pub struct ClientTrust {
+    trusted: RwLock<HashSet<CertFingerprint>>,
+    /// Accept TLS handshakes from unknown certificates so they can run the
+    /// pairing exchange. The application must then check [`Self::is_trusted`]
+    /// and restrict such connections to pairing only.
+    allow_unpaired: AtomicBool,
+    /// Development mode: every certificate counts as trusted.
+    dev_trust_any: bool,
+}
+
+impl ClientTrust {
+    pub fn new(trusted: HashSet<CertFingerprint>, allow_unpaired: bool, dev_trust_any: bool) -> Self {
+        Self {
+            trusted: RwLock::new(trusted),
+            allow_unpaired: AtomicBool::new(allow_unpaired),
+            dev_trust_any,
+        }
+    }
+
+    /// Whether `fp` may use the full session (paired, or development mode).
+    pub fn is_trusted(&self, fp: &CertFingerprint) -> bool {
+        self.dev_trust_any || self.trusted.read().map(|t| t.contains(fp)).unwrap_or(false)
+    }
+
+    pub fn dev_trust_any(&self) -> bool {
+        self.dev_trust_any
+    }
+
+    pub fn insert(&self, fp: CertFingerprint) {
+        if let Ok(mut t) = self.trusted.write() {
+            t.insert(fp);
+        }
+    }
+
+    pub fn remove(&self, fp: &CertFingerprint) -> bool {
+        self.trusted.write().map(|mut t| t.remove(fp)).unwrap_or(false)
+    }
+
+    pub fn snapshot(&self) -> HashSet<CertFingerprint> {
+        self.trusted.read().map(|t| t.clone()).unwrap_or_default()
+    }
+
+    pub fn set_allow_unpaired(&self, allow: bool) {
+        self.allow_unpaired.store(allow, Ordering::Relaxed);
+    }
+
+    pub fn allow_unpaired(&self) -> bool {
+        self.allow_unpaired.load(Ordering::Relaxed)
+    }
+
+    fn accepts_handshake(&self, fp: &CertFingerprint) -> bool {
+        self.allow_unpaired() || self.is_trusted(fp)
+    }
+}
+
 #[derive(Debug)]
 struct PinnedClientCertVerifier {
-    trusted: HashSet<CertFingerprint>,
-    dev_trust_any: bool,
+    trust: Arc<ClientTrust>,
     provider: Arc<CryptoProvider>,
     hints: Vec<DistinguishedName>,
 }
@@ -99,11 +157,8 @@ impl ClientCertVerifier for PinnedClientCertVerifier {
         _intermediates: &[CertificateDer<'_>],
         _now: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
-        if self.dev_trust_any {
-            return Ok(ClientCertVerified::assertion());
-        }
         let fp = CertFingerprint::from_der(end_entity.as_ref());
-        if self.trusted.contains(&fp) {
+        if self.trust.accepts_handshake(&fp) {
             Ok(ClientCertVerified::assertion())
         } else {
             Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
@@ -146,10 +201,20 @@ pub fn build_server_tls_config(
     trusted_clients: HashSet<CertFingerprint>,
     dev_trust_any: bool,
 ) -> Result<rustls::ServerConfig, TransportError> {
+    build_server_tls_config_with_trust(
+        identity,
+        Arc::new(ClientTrust::new(trusted_clients, false, dev_trust_any)),
+    )
+}
+
+/// Build a TLS 1.3 server config whose client pinning follows a live [`ClientTrust`].
+pub fn build_server_tls_config_with_trust(
+    identity: &DeviceIdentity,
+    trust: Arc<ClientTrust>,
+) -> Result<rustls::ServerConfig, TransportError> {
     let provider = Arc::new(default_provider());
     let verifier = Arc::new(PinnedClientCertVerifier {
-        trusted: trusted_clients,
-        dev_trust_any,
+        trust,
         provider: provider.clone(),
         hints: Vec::new(),
     });

@@ -296,7 +296,10 @@ async fn phase4_host_vision_calibrates_gain_masks_hud_and_unlocks_menu_over_150m
                     }
                     Some(t) if t == DatagramType::DownlinkVideoSlice as u8 => {
                         if let Ok((hdr, pl)) = DownlinkVideoSliceHeader::split_from_wire_bytes(&bytes) {
-                            if let Some(enc) = reassembler.push_slice(hdr, pl, start.elapsed().as_micros() as u32) {
+                            if let Some(enc) = reassembler
+                                .push_slice(hdr, pl, start.elapsed().as_micros() as u32)
+                                .filter(|f| f.chain_clean)
+                            {
                                 if let Ok(Some(dec)) = v_dec.decode(&enc, start.elapsed().as_micros() as u32) {
                                     decoded_frames += 1;
                                     latest_ack_seq = dec.meta.ack_input_seq;

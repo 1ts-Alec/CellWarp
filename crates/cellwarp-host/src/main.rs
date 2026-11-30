@@ -3,18 +3,24 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
+use cellwarp_host::apps::CatalogSource;
 use cellwarp_host::audio::AudioCaptureMode;
 use cellwarp_host::capture::CaptureMode;
+use cellwarp_host::pairing_host::PairingRegistry;
+use cellwarp_host::session_mgr::{SessionManager, SessionManagerConfig};
+use cellwarp_host::trust_store::TrustStore;
 use cellwarp_host::uinput::{MockVirtualGamepad, VirtualGamepad};
-use cellwarp_host::{serve_session_with_video, HostVideoOptions};
+use cellwarp_host::{admin, serve_bound_session, HostVideoOptions, SessionBinding};
 use cellwarp_protocol::input::AntiDeadzoneConfig;
 use cellwarp_protocol::scream::ScreamConfig;
 use cellwarp_protocol::control::VirtualOutputMode;
 use cellwarp_protocol::video::{PixelFormat, RoiPreset, VideoCodec, VideoStreamConfig, WarpStreamConfig};
-use cellwarp_transport::{CertFingerprint, DeviceIdentity, HostEndpoint};
-use clap::{Parser, ValueEnum};
-use tracing::{error, info};
+use cellwarp_transport::{CertFingerprint, ClientTrust, DeviceIdentity, HostEndpoint};
+use clap::{Parser, Subcommand, ValueEnum};
+use tracing::{error, info, warn};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum CliCaptureMode {
@@ -55,7 +61,64 @@ enum CliAudioMode {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "cellwarp-host", about = "CellWarp low-latency streaming host daemon")]
+#[command(
+    name = "cellwarp-host",
+    about = "CellWarp low-latency streaming host daemon",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    serve: Args,
+}
+
+/// Commands that talk to a running daemon over its admin socket.
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Approve a device that asked to pair: pick the request and type the PIN
+    /// the device shows. Interactive unless `--id` and `--pin` are given.
+    Pair {
+        /// Pending request id (from the list).
+        #[arg(long)]
+        id: Option<u32>,
+        /// PIN shown on the device.
+        #[arg(long)]
+        pin: Option<String>,
+        /// Reject the request instead of accepting it.
+        #[arg(long)]
+        reject: bool,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// List paired devices, or unpair one.
+    Clients {
+        /// Unpair the device whose fingerprint starts with this hex prefix.
+        #[arg(long)]
+        remove: Option<String>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Show the daemon's session state.
+    Status {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Stop the running app and end the session (the device is disconnected).
+    EndSession {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Set the web UI password (asks twice; takes effect immediately).
+    WebPassword {
+        /// The daemon's data directory (the systemd service uses ~/.config/cellwarp).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(clap::Args, Debug)]
 struct Args {
     /// UDP address to bind the QUIC host endpoint.
     #[arg(long, default_value = "0.0.0.0:47990")]
@@ -69,9 +132,48 @@ struct Args {
     #[arg(long)]
     dev_pair: bool,
 
-    /// Trusted client SHA-256 certificate fingerprint (repeatable).
+    /// Trusted client SHA-256 certificate fingerprint (repeatable, not persisted;
+    /// paired devices live in `<data-dir>/paired_clients.toml`).
     #[arg(long = "trust-client")]
     trusted_clients: Vec<CertFingerprint>,
+
+    /// Refuse pairing requests from unknown devices (only already-paired or
+    /// `--trust-client` certificates can connect).
+    #[arg(long)]
+    no_pairing: bool,
+
+    /// App catalog clients can launch from (default `<data-dir>/apps.toml`).
+    #[arg(long)]
+    apps: Option<PathBuf>,
+
+    /// Keep the session (and game) alive this long after the client disconnects,
+    /// so it can reconnect and resume. `0` ends the session on disconnect.
+    #[arg(long, default_value_t = 300)]
+    session_linger_secs: u64,
+
+    /// Keep a disconnected session alive until `end-session` / host shutdown.
+    #[arg(long)]
+    session_linger_forever: bool,
+
+    /// Admin socket for `cellwarp-host pair|clients|status|end-session`
+    /// (default `$XDG_RUNTIME_DIR/cellwarp-host.sock`).
+    #[arg(long)]
+    admin_socket: Option<PathBuf>,
+
+    /// HTTPS address of the web UI (`off` disables it). Use `0.0.0.0:47991`
+    /// together with `--web-allow` to reach it from the LAN.
+    #[arg(long, default_value = "127.0.0.1:47991")]
+    web_bind: String,
+
+    /// Networks allowed to open the web UI besides loopback, e.g.
+    /// `192.168.12.0/24` (repeatable).
+    #[arg(long = "web-allow")]
+    web_allow: Vec<cellwarp_host::web::auth::Cidr>,
+
+    /// Settings file the web UI's Configuration page edits
+    /// (default `<data-dir>/host.env`, the systemd unit's EnvironmentFile).
+    #[arg(long)]
+    host_env: Option<PathBuf>,
 
     /// Target game inner deadzone radius [0.0..=0.5] for anti-deadzone compensation.
     #[arg(long, default_value_t = 0.0)]
@@ -240,37 +342,177 @@ fn build_gamepad(mock_gamepad: bool) -> anyhow::Result<Box<dyn VirtualGamepad>> 
     }
 }
 
-struct BoxedGamepad(Box<dyn VirtualGamepad>);
-
-impl VirtualGamepad for BoxedGamepad {
-    fn apply_state(
-        &mut self,
-        state: &cellwarp_protocol::input::InputState,
-    ) -> Result<(), cellwarp_host::uinput::GamepadError> {
-        self.0.apply_state(state)
+fn run_admin_command(cmd: Command) -> anyhow::Result<()> {
+    use std::io::{BufRead, Write};
+    let sock = |s: Option<PathBuf>| s.unwrap_or_else(admin::default_socket_path);
+    match cmd {
+        Command::Pair {
+            id,
+            pin,
+            reject,
+            socket,
+        } => {
+            let socket = sock(socket);
+            let pending = admin::request(&socket, "pending")?;
+            if pending.is_empty() {
+                println!("No pending pairing requests. Start pairing on the device first.");
+                return Ok(());
+            }
+            let rows: Vec<Vec<&str>> = pending.iter().map(|l| l.split('\t').collect()).collect();
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    println!("Pending pairing requests:");
+                    for r in &rows {
+                        let fp = r.get(2).copied().unwrap_or("");
+                        println!(
+                            "  [{}] {}  from {}  (cert {}…, {} s ago)",
+                            r.first().copied().unwrap_or("?"),
+                            r.get(1).copied().unwrap_or("?"),
+                            r.get(3).copied().unwrap_or("?"),
+                            &fp[..fp.len().min(16)],
+                            r.get(4).copied().unwrap_or("?"),
+                        );
+                    }
+                    if rows.len() == 1 {
+                        rows[0][0].parse()?
+                    } else {
+                        print!("Request id: ");
+                        std::io::stdout().flush()?;
+                        let mut line = String::new();
+                        std::io::stdin().lock().read_line(&mut line)?;
+                        line.trim().parse()?
+                    }
+                }
+            };
+            if reject {
+                admin::request(&socket, &format!("reject {id}"))?;
+                println!("Rejected request {id}.");
+                return Ok(());
+            }
+            let pin = match pin {
+                Some(p) => p,
+                None => {
+                    print!("PIN shown on the device: ");
+                    std::io::stdout().flush()?;
+                    let mut line = String::new();
+                    std::io::stdin().lock().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            if pin.trim().is_empty() {
+                anyhow::bail!("no PIN entered; nothing was paired");
+            }
+            let reply = admin::request(&socket, &format!("accept {id} {pin}"))?;
+            println!("Paired “{}”.", reply.first().map(String::as_str).unwrap_or("device"));
+        }
+        Command::Clients { remove, socket } => {
+            let socket = sock(socket);
+            if let Some(prefix) = remove {
+                let reply = admin::request(&socket, &format!("unpair {prefix}"))?;
+                println!("Unpaired “{}”.", reply.first().map(String::as_str).unwrap_or("device"));
+                return Ok(());
+            }
+            let rows = admin::request(&socket, "clients")?;
+            if rows.is_empty() {
+                println!("No paired devices.");
+            }
+            for r in rows {
+                let f: Vec<&str> = r.split('\t').collect();
+                println!("{}  {}", f.first().copied().unwrap_or(""), f.get(1).copied().unwrap_or(""));
+            }
+        }
+        Command::Status { socket } => {
+            for line in admin::request(&sock(socket), "status")? {
+                println!("{line}");
+            }
+        }
+        Command::EndSession { socket } => {
+            admin::request(&sock(socket), "end-session")?;
+            println!("Session ended.");
+        }
+        Command::WebPassword { data_dir } => {
+            let dir = data_dir.unwrap_or_else(|| {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+                    .join("cellwarp")
+            });
+            let first = read_secret("New web UI password: ")?;
+            let second = read_secret("Again: ")?;
+            if first != second {
+                anyhow::bail!("the two passwords differ; nothing changed");
+            }
+            cellwarp_host::web::auth::set_password(&dir, &first)?;
+            println!("Web UI password set in {}.", dir.display());
+        }
     }
+    Ok(())
+}
+
+/// Read a line from the terminal without echo (falls back to plain stdin).
+fn read_secret(prompt: &str) -> anyhow::Result<String> {
+    use std::io::{BufRead, Write};
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    #[cfg(unix)]
+    let saved = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(0, &mut t) == 0 {
+            let saved = t;
+            t.c_lflag &= !libc::ECHO;
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+            Some(saved)
+        } else {
+            None
+        }
+    };
+    let mut line = String::new();
+    let res = std::io::stdin().lock().read_line(&mut line);
+    #[cfg(unix)]
+    if let Some(t) = saved {
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+        }
+        println!();
+    }
+    res?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
+    use tracing_subscriber::prelude::*;
+    let log_ring = cellwarp_host::logbuf::LogRing::new();
+    tracing_subscriber::registry()
+        .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,cellwarp_host=debug".into()),
         )
+        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(log_ring.clone()))
         .init();
 
-    let args = Args::parse();
+    let cli = Cli::parse();
+    if let Some(cmd) = cli.command {
+        return tokio::task::spawn_blocking(move || run_admin_command(cmd)).await?;
+    }
+    let args = cli.serve;
     let identity = DeviceIdentity::load_or_generate(&args.data_dir, "host")?;
     println!("Host certificate fingerprint: {}", identity.fingerprint);
     if args.print_fingerprint {
         return Ok(());
     }
 
-    let trusted: HashSet<CertFingerprint> = args.trusted_clients.into_iter().collect();
-    if !args.dev_pair && trusted.is_empty() {
-        anyhow::bail!("no trusted clients configured; pass --trust-client <SHA256> or --dev-pair");
+    let trusted: HashSet<CertFingerprint> = args.trusted_clients.iter().copied().collect();
+    let trust = Arc::new(ClientTrust::new(trusted, !args.no_pairing, args.dev_pair));
+    let trust_store = Arc::new(TrustStore::load(&args.data_dir.join("paired_clients.toml"), trust.clone())?);
+    if !args.dev_pair && args.no_pairing && trust.snapshot().is_empty() {
+        anyhow::bail!(
+            "no trusted clients and pairing disabled; pair a device, pass --trust-client <SHA256>, or --dev-pair"
+        );
     }
+    let apps_path = args.apps.clone().unwrap_or_else(|| args.data_dir.join("apps.toml"));
 
     let capture_mode = match args.capture {
         CliCaptureMode::None => CaptureMode::None,
@@ -286,17 +528,27 @@ async fn main() -> anyhow::Result<()> {
         CliCaptureMode::Headless => CaptureMode::HeadlessCompositor,
     };
 
+    let launch = match args.launch.as_deref() {
+        Some(command_line) => {
+            let mut spec = cellwarp_session::launcher::LaunchSpec::parse(command_line)
+                .map_err(|e| anyhow::anyhow!("invalid --launch command: {e}"))?;
+            spec.cwd = args.launch_cwd.clone();
+            spec.hold_on_exit = args.launch_hold_on_exit;
+            Some(spec)
+        }
+        None => None,
+    };
+    let headless_launch = launch.clone().filter(|_| capture_mode == CaptureMode::HeadlessCompositor);
+    let (catalog, default_id) = CatalogSource::watch(&apps_path, headless_launch.clone())?;
+    let default_app = default_id.zip(headless_launch);
+    info!(
+        apps = catalog.current().len(),
+        path = %apps_path.display(),
+        "loaded app catalog (re-read automatically when the file changes)"
+    );
+
     let headless = if capture_mode == CaptureMode::HeadlessCompositor {
-        let launch = match args.launch.as_deref() {
-            Some(command_line) => {
-                let mut spec = cellwarp_session::launcher::LaunchSpec::parse(command_line)
-                    .map_err(|e| anyhow::anyhow!("invalid --launch command: {e}"))?;
-                spec.cwd = args.launch_cwd.clone();
-                spec.hold_on_exit = args.launch_hold_on_exit;
-                Some(spec)
-            }
-            None => None,
-        };
+        let launch = launch.clone();
         let overscan = if args.disable_warp {
             0
         } else {
@@ -387,13 +639,69 @@ async fn main() -> anyhow::Result<()> {
         })
     };
 
-    let endpoint = HostEndpoint::bind(args.bind, &identity, trusted, args.dev_pair)?;
-    info!(bind = %endpoint.local_addr(), dev_pair = args.dev_pair, "CellWarp host listening");
+    let endpoint = HostEndpoint::bind_with_trust(args.bind, &identity, trust.clone())?;
+    info!(
+        bind = %endpoint.local_addr(),
+        dev_pair = args.dev_pair,
+        pairing = !args.no_pairing,
+        paired_clients = trust_store.list().len(),
+        "CellWarp host listening"
+    );
 
     let anti_deadzone = AntiDeadzoneConfig {
         inner_deadzone: args.anti_deadzone,
         response_exponent: args.response_exponent,
         ..Default::default()
+    };
+
+    let mock_gamepad = args.mock_gamepad;
+    let linger = if args.session_linger_forever {
+        None
+    } else {
+        Some(Duration::from_secs(args.session_linger_secs))
+    };
+    let sessions = SessionManager::new(SessionManagerConfig {
+        video_opts: video_opts.clone(),
+        apps: catalog.clone(),
+        default_app,
+        linger,
+        make_gamepad: Arc::new(move || build_gamepad(mock_gamepad)),
+    });
+    let _reaper = sessions.spawn_reaper();
+    let pairing = PairingRegistry::new(identity.fingerprint, trust_store.clone());
+
+    let admin_path = args.admin_socket.clone().unwrap_or_else(admin::default_socket_path);
+    let admin_task = {
+        let (pairing, sessions, path) = (pairing.clone(), sessions.clone(), admin_path.clone());
+        tokio::spawn(async move {
+            if let Err(e) = admin::serve(path, pairing, sessions).await {
+                error!("admin socket unavailable: {e:#}");
+            }
+        })
+    };
+    if !args.no_pairing {
+        println!("Pairing enabled: when a device asks to pair, run `cellwarp-host pair` and enter its PIN.");
+    }
+    let web_task = if args.web_bind == "off" {
+        None
+    } else {
+        let bind: SocketAddr = args
+            .web_bind
+            .parse()
+            .map_err(|_| anyhow::anyhow!("--web-bind must be ADDRESS:PORT or off"))?;
+        let cfg = cellwarp_host::web::WebConfig {
+            bind,
+            allow: args.web_allow.clone(),
+            data_dir: args.data_dir.clone(),
+            apps_path: apps_path.clone(),
+            host_env: args.host_env.clone().unwrap_or_else(|| args.data_dir.join("host.env")),
+        };
+        let (s, p, c, l) = (sessions.clone(), pairing.clone(), catalog.clone(), log_ring.clone());
+        Some(tokio::spawn(async move {
+            if let Err(e) = cellwarp_host::web::serve(cfg, s, p, c, l).await {
+                error!("web UI unavailable: {e:#}");
+            }
+        }))
     };
 
     loop {
@@ -406,44 +714,71 @@ async fn main() -> anyhow::Result<()> {
                 match accepted {
                     Ok(Some(conn)) => {
                         let peer_addr = conn.remote_address();
-                        let peer_fp = conn.peer_fingerprint();
-                        let gamepad = match build_gamepad(args.mock_gamepad) {
-                            Ok(gp) => BoxedGamepad(gp),
-                            Err(e) => {
-                                error!("failed to initialize virtual gamepad: {e}");
-                                continue;
-                            }
+                        let Some(peer_fp) = conn.peer_fingerprint() else {
+                            warn!(%peer_addr, "connection without a client certificate");
+                            continue;
                         };
-                        let session_video_opts = video_opts.clone();
-                        info!(%peer_addr, ?peer_fp, "client authenticated");
+                        if !trust.is_trusted(&peer_fp) {
+                            info!(%peer_addr, fingerprint = %peer_fp, "unpaired device connected; pairing only");
+                            tokio::spawn(pairing.clone().handle_unpaired(conn));
+                            continue;
+                        }
+                        info!(%peer_addr, fingerprint = %peer_fp, "client authenticated");
+                        trust_store.touch(&peer_fp);
+                        let sessions = sessions.clone();
                         tokio::spawn(async move {
-                            match serve_session_with_video(
-                                conn,
-                                anti_deadzone,
-                                gamepad,
-                                session_video_opts,
-                            )
-                            .await
-                            {
-                                Ok(rx) => {
-                                    let stats = rx.stats();
-                                    info!(?stats, "client session finished");
+                            let quic = conn.connection().clone();
+                            let mgr = sessions.clone();
+                            let lease = match tokio::task::spawn_blocking(move || mgr.attach(&quic)).await {
+                                Ok(Ok(lease)) => lease,
+                                Ok(Err(e)) => {
+                                    error!("failed to attach client to a session: {e:#}");
+                                    conn.close(cellwarp_protocol::control::CLOSE_SESSION_ENDED, b"session start failed");
+                                    return;
                                 }
                                 Err(e) => {
-                                    error!("session error: {e}");
+                                    error!("session attach task failed: {e}");
+                                    return;
                                 }
+                            };
+                            let epoch = lease.epoch;
+                            let result = serve_bound_session(
+                                conn,
+                                anti_deadzone,
+                                lease.gamepad,
+                                sessions.video_opts().cloned(),
+                                SessionBinding {
+                                    live: lease.live,
+                                    resumed: lease.resumed,
+                                    manager: Some(sessions.clone()),
+                                    linger_secs: sessions.linger_secs(),
+                                    epoch,
+                                },
+                            )
+                            .await;
+                            match result {
+                                Ok(rx) => info!(stats = ?rx.stats(), "client connection finished"),
+                                Err(e) => error!("session error: {e:#}"),
                             }
+                            let _ = tokio::task::spawn_blocking(move || sessions.detach(epoch)).await;
                         });
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        error!("failed accepting connection: {e}");
+                        warn!("failed accepting connection: {e}");
                     }
                 }
             }
         }
     }
 
+    admin_task.abort();
+    let _ = admin_task.await;
+    if let Some(t) = web_task {
+        t.abort();
+    }
+    let mgr = sessions.clone();
+    let _ = tokio::task::spawn_blocking(move || mgr.shutdown()).await;
     endpoint.close();
     Ok(())
 }

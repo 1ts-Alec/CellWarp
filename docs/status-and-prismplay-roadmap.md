@@ -1,75 +1,90 @@
 # CellWarp Project Status & PrismPlay Integration Roadmap
 
-_Snapshot as of 2026-11-30 (post-Phase 6 completion + P0 `cellwarp-ffi` scaffold)._
+_Snapshot as of 2026-11-30 (Phase 7: host finished for PrismPlay)._
+Start here, then: [host-daemon.md](host-daemon.md) (operating the host) and
+[prismplay-host-integration.md](prismplay-host-integration.md) (client contract).
 
 ---
 
 ## 1. Where the Project Stands Today
 
-All **Phases 1–6** are complete, characterized on real AMD RX 6750 XT hardware, and verified offline:
-- **Workspace verification:** `102 passed, 0 failed` (`XDG_RUNTIME_DIR=/run/user/1000 cargo test --workspace --offline`), `0` clippy warnings (`-D warnings`), and C11 header syntax verified for `crates/cellwarp-ffi/include/cellwarp_ffi.h`.
-- **9 workspace crates:**
-  - **Cross-platform (zero Linux-only deps, `aarch64-apple-ios`-ready):**
-    - `cellwarp-protocol`: Zero-copy wire datagrams (`0x01`–`0x08`), 16-bit input deduplicator & anti-deadzone, Cauchy Reed-Solomon + XOR FEC, SCReAM OWD-gradient controller with reorder-resistant `min2` baseline filter, `128x72` RLE/bitpack HUD mask codec, camera calibration, control messages.
-    - `cellwarp-transport`: `quinn` RFC 9221 unreliable datagrams capped to `1200` B MTU, Ed25519 mTLS TOFU certificate pinning (`DeviceIdentity::from_pem`, `CertFingerprint`), `UnblockedCellularController`, and `ClientEndpoint::migrate_to_new_socket` for QUIC Connection Migration.
-    - `cellwarp-client`: `InputRingBuffer` (1,000 Hz), `InputTransmitter` (250 Hz + 3-snapshot history), `FrameReassembler` (FEC + SCReAM feedback + 350 ms IDR cooldown), `AudioJitterBuffer` (Opus + in-band FEC), `ClientWarpController` (120 Hz perspective inverse homography + washout + HUD mask).
-    - `cellwarp-telemetry`: Monotonic clock, log-bucket latency histograms, per-frame host/client trace CSV & JSON baseline comparison.
-    - `cellwarp-ffi`: Panic-safe C-ABI (`rlib`, `staticlib`, `cdylib`) + C11 header (`include/cellwarp_ffi.h`) + Swift module map (`include/module.modulemap`).
-  - **Linux host & tooling:**
-    - `cellwarp-host`: Capture (`portal`, `pw-node`, `headless`, `test-pattern`, `interactive-test`), zero-copy VAAPI VPP + HEVC encode (`VA_RC_CQP` with per-frame `slice_qp_delta` breaking Mesa's 1,201 kbps floor), Bresenham 45-frame Rolling Intra-Refresh, gameplay ROI QP maps, SCReAM + wire-rate packet pacer, PipeWire Opus audio, GPU optical-flow camera-gain & HUD mask analyzer, 16-bit `/dev/uinput` + private HID seat.
-    - `cellwarp-session`: Embedded Smithay headless Wayland + isolated Xwayland compositor (`private XDG_RUNTIME_DIR`, dynamic `VirtualOutputMode` resize/overscan, game launcher, `.evemu` macro replay).
-    - `cellwarp-client-cli`: Reference Linux Vulkan (`ash` + `winit`) 120 Hz warp client, FFmpeg/VAAPI decoder, `evdev` gamepad, `cpal` audio, headless decode mode.
-    - `cellwarp-bench` (`cwbench`): Netem namespace harness + pass/fail regression gate (`benchmarks/baselines/{wifi-baseline,cellular-typical,cellular-edge}.json`).
+Phases 1–6 plus the **Phase 7 host work** are complete and verified on the RX 6750 XT:
+- **Workspace verification:** `145 passed, 0 failed` (`XDG_RUNTIME_DIR=/run/user/1000 cargo test --workspace --offline --no-fail-fast`), `0` clippy warnings (`-D warnings`), C11 header syntax + Rust/C struct layout test for `cellwarp_ffi.h`.
+- **Protocol v2** (`PROTOCOL_VERSION = 2`, interoperates with v1 peers): pairing, persistent sessions, app catalog, ACK-driven recovery flags, `VirtualOutputOffer` handled.
+- **9 workspace crates** (unchanged layout; see Phase 6 docs for the per-crate feature list).
+
+### Phase 7 host additions
+| area | what | where |
+|---|---|---|
+| Loss recovery (P1) | ACK-driven HEVC RPS: host keeps prev + confirmed anchor + RTT-spaced candidates, answers a client loss with a recovery P-frame instead of an IDR; client tracks chain cleanliness and never decodes dirty frames | `encode/refs.rs`, `encode/vaapi.rs`, `hevc_headers.rs`, `client/src/video.rs` |
+| Sessions | game, desktop, audio sink and gamepad outlive the connection; resume, newest-connection takeover, linger (default 300 s), `EndSession`, neutral gamepad on detach | `host/src/session_mgr.rs` |
+| Pairing | Sunshine-style PIN UX secured with SPAKE2 bound to both cert fingerprints; trust store; desktop notification; `cellwarp-host pair` | `transport/src/pairing.rs`, `host/src/pairing_host.rs`, `trust_store.rs`, `admin.rs` |
+| Apps | `apps.toml` catalog, `ListApps/LaunchApp/StopApp/AppStatus` (+ async exit push), whole-process-group supervision | `host/src/apps.rs`, `headless.rs`, `session/src/launcher.rs` |
+| Display | `VirtualOutputOffer` (panel refresh, e.g. 120 Hz), any client resolution/aspect ratio (verified 19.5:9 and 21:9), warp-after-video renegotiation, frame-id continuity across pipeline restarts | `host/src/lib.rs` |
+| Congestion control | OWD path-change baseline rebase; one rate cut per RTT (window capped at 400 ms); jitter-tolerant fps step-up; shorter step-up hold with ample headroom | `protocol/src/scream.rs` |
+| Compositor | `EGL_IMG_context_priority = HIGH` (fallback to default) | `session/src/compositor/state.rs` |
+| Ops | systemd user unit (installed and running on this PC), `install-host-service.sh`, admin socket (`status`, `end-session`, `clients`) | `packaging/`, `scripts/` |
+| Web UI | Sunshine-style HTTPS page on :47991 (LAN-allowed): session + live stats, apps/covers/Steam import, PIN approval, devices, settings, logs | `host/src/web/`, [host-daemon.md](host-daemon.md) §8 |
+| FFI | pairing, session/apps/end/virtual-output/event calls, per-frame ACK builder, `chain_clean`, cancel-safe control reader | `ffi/src/lib.rs`, `include/cellwarp_ffi.h` |
+| Bench | `cellular-rtt-step` (30→200 ms + 20→8 Mbit handover) and `cellular-drive` (gradual) profiles, `rtt_step_recovery` gate | `scripts/cellular-profiles.sh`, `cellwarp-bench` |
+
+### Phase 7 characterization (`pan-hud`, same desktop-contended RX 6750 XT as Phase 6, single runs)
+| profile | joined (Phase 6) | gaps >250 ms (P6) | host→present p50 / p99 ms (P6 p99) | OWD qdelay p99 ms (P6) | notes |
+|---|---|---|---|---|---|
+| wifi-baseline | 1200 (1200) | 0 (0) | 10.6 / 22.9 (22.4) | 2.0 (1.2) | GPU 62% busy from desktop |
+| cellular-good | 1185 (1180) | 0 (0) | 49.9 / 70.1 (79.4) | 24.2 (32.4) | |
+| cellular-typical | 783–1153 (750) | 0 (1) | 84.5–86.5 / 134–149 (150.5) | 64–67 (74) | two runs |
+| cellular-edge | 524 (465) | 7 (10) | 142.3 / 518 (537) | 379 (375) | 11 recovery P-frames vs 2 IDR fallbacks |
+| cellular-bufferbloat | 646 (647) | 1 (1) | 91.6 / 354 (342) | 277 (268) | qdelay recovery 921 ms (< 3 s) |
+| cellular-swing | 738–880 (1183) | 1 (1) | 86 / **130–232 (1028)** | **52–157 (954)** | far smaller queue at the 8→1.2 Mbit drop; fewer frames (lower fps during the drop) |
+| cellular-handoff | 711–881 (992) | 0–1 (1) | 86–89 / 136–167 (144) | 61–84 (67) | fewer frames delivered than Phase 6, latency on par |
+| cellular-rtt-step | 1460 | 2 | 38.7 / 161 | 123 | rebase 4 s after handover; full 60 fps back after ~10.9 s (was: stuck at 30 fps) |
+| cellular-drive | 1247 | 2 | 62.2 / 134 | 37 | gradual 30→200 ms / 20→6 Mbit |
+
+Run-to-run variance on this shared desktop GPU is large (e.g. `cellular-typical` 783 vs 1153 joined); treat ±25 % frame counts as noise. Gates still fail where Phase 6 accepted design trade-offs (`host_frame_p99` on paced cellular profiles, `capture_to_socket_p99` around 12 ms from desktop GPU contention, `host_to_present` on `cellular-edge`) and `rtt_step_recovery` (10.9 s vs a 6 s budget: two 2 s fps step-up holds after the 4 s rebase).
 
 ### Completion Estimates
-- **Host (`cellwarp-host` + `cellwarp-session`):** **~85–90%** (core streaming, cellular adaptation, headless isolation, and RX 6750 XT VAAPI Smart HEVC are working and benchmarked).
-- **Cross-platform Client Core + FFI (`cellwarp-client` + `cellwarp-ffi`):** **~90–95%** (ready for Swift/Xcode packaging; missing audio FFI + `.xcframework` build script).
-- **Linux Reference Client (`cellwarp-client-cli`):** **~85%** (missing minor Phase 5b CLI polish).
-- **PrismPlay iOS Frontend (Swift / Metal / VideoToolbox / GCController):** **~0%** (Rust/C-ABI boundary is ready, Swift/Apple side not yet written).
+- **Host (`cellwarp-host` + `cellwarp-session`):** **~95 %** — ready for PrismPlay. Remaining: AV1 (hardware pending), direct scanout, real-game Tier B validation, Phase 6 §3 X11 keyboard focus (unverified).
+- **Client Core + FFI:** **~95 %** — missing audio FFI + `.xcframework` script (§3A); both are Rust-side work in this repo that PrismPlay needs before audio / an Xcode build.
+- **Linux Reference Client:** **~90 %** — pairing/apps/resume/refresh added; `--hid` forwarding and async decode still open.
+- **PrismPlay iOS Frontend:** **~0 %**.
 
 ---
 
-## 2. What Needs to Be Done to Finish the Host / Server
+## 2. What Remains on the Host
 
-Ordered from highest real-world impact to nice-to-have:
-
-1. **Resilient HEVC RPS / Error Concealment Without Mandatory IDR Wait (P1)**
-   - _Current gap:_ On `cellular-edge` (5% loss + 1% reorder), any unrecovered frame stalls decoding for ~400 ms (`RTT + 300–350 ms` IDR cooldown) because `vaapi.rs` references `curr_poc - 1` (`Could not find ref with POC X`).
-   - _Work:_ Track client-acknowledged complete frames and select an ACKed reference frame on loss recovery so 45-frame Rolling Intra-Refresh heals corrupted CTUs smoothly without a ~19 KB IDR spike.
-2. **Real-Game Tier B Validation & Host Daemon UX (P3)**
-   - _Work:_ Run real ProtonGE / Steam games (e.g., Forza Horizon 5, Nexus GDK) end-to-end inside `cellwarp-session` (`--capture headless`) over real 5G/LTE tethering once PrismPlay connects.
-   - _Daemon ergonomics:_ Add a simple pairing UX (e.g., one-shot `--pair` / QR or short fingerprint display + auto-trust workflow), clean reconnect/session-resume handling when a mobile client drops and reconnects mid-game, and an optional `systemd --user` service unit.
-3. **Headless Compositor Direct Scanout & Priority EGL (P2)**
-   - _Current gap:_ `HeadlessCompositor` always runs a GLES blit pass, which can contend with heavy workstation/game GPU workloads.
-   - _Work:_ Forward single opaque fullscreen `wp_linux_dmabuf_v1` surfaces straight into `SingleSlotMailbox` (direct scanout bypass) and request `EGL_IMG_context_priority = HIGH`.
-4. **RDNA 4 / VCN 5.0 "Smart AV1" (`VaapiAv1Encoder`) (P1)**
-   - _Work:_ Implement `VideoEncoder` for `VAProfileAV1Profile0` in `crates/cellwarp-host/src/encode/` with runtime `libva` probing (`VA_RC_CQP` OBU slice QP, `VAConfigAttribEncIntraRefresh`, `VAConfigAttribEncROI`). Rank AV1 above Smart HEVC during `VideoOffer`/`VideoAccept` **only when** both host `libva` confirms AV1 RIR + ROI and the client (e.g., iPhone 15 Pro / A17 Pro) advertises hardware AV1 decode.
+1. **Real-game Tier B validation over real cellular** (P3) — once PrismPlay connects: FH6/Steam inside the headless session over 5G/LTE tethering; verify VideoToolbox keeps RPS anchors across skipped frames (see integration doc §6).
+2. **RDNA 4 / VCN 5.0 Smart AV1** (P1, hardware pending) — design in [av1-smart-encoder-design.md](av1-smart-encoder-design.md).
+3. **Headless compositor direct scanout** (P2) — bypass the GLES blit for a single fullscreen dmabuf surface (EGL high priority is done).
+4. **X11 keyboard focus** (Phase 6 §3) — re-verify whether keys reach Xwayland clients; matters for touch-keyboard input into X11 launchers.
+5. **Flaky `cellular_e2e` under parallel tests** — see `benchmarks/BACKLOG.md`.
 
 ---
 
 ## 3. What Needs to Be Done to Ease & Complete Adding CellWarp to PrismPlay
 
 ### A. Rust / FFI Side (Small Additions in This Repo)
-1. **Expose Audio in `crates/cellwarp-ffi`**
-   - Currently `cellwarp-ffi` wraps session/transport, input, video/FEC/SCReAM feedback, warp telemetry, HUD mask, and 120 Hz reprojection — **not audio yet**.
-   - Add `CwAudioConfig`, `cw_session_negotiate_audio` (or include `AudioStreamConfig` in `cw_session_connect` / `CwNegotiatedSession`), `cw_core_push_audio_packet` (feeding `AudioJitterBuffer`), and `cw_core_pop_audio_pcm` (returning decoded `i16`/`f32` stereo samples or Opus frames for `AVAudioEngine`).
+1. **Done in Phase 7:** pairing (`cw_pair_generate_pin`, `cw_session_pair`), sessions/apps (`cw_session_query`, `cw_session_list_apps`, `cw_session_launch_app`, `cw_session_stop_app`, `cw_session_end`), `cw_session_offer_virtual_output`, `cw_session_poll_event`, per-frame ACK `cw_core_build_frame_feedback`, `CwEncodedFrame.chain_clean`, warp-before-video negotiation, cancel-safe control channel.
+2. **Expose Audio in `crates/cellwarp-ffi`** (still open)
+   - Add `CwAudioConfig`, audio negotiation in `cw_session_connect` (or `cw_session_negotiate_audio`), `cw_core_push_audio_packet` (feeding `AudioJitterBuffer`), and a pop call returning the next Opus packet / PLC / silence action (`AudioPlayoutAction`). `cellwarp-client` has no Opus decoder (the Linux CLI uses libopus); on iOS decode with `AVAudioConverter` (`kAudioFormatOpus`, 48 kHz stereo, 20 ms frames) so no C library has to be cross-compiled. The host's audio sink is session-lifetime, so audio survives reconnects.
    - Add `cw_session_send_hid(...)` if PrismPlay will forward touch-trackpad/keyboard events over `UplinkHidDatagram`.
-2. **One-Command `.xcframework` Build Script (`scripts/build_ios_xcframework.sh`)**
-   - Cross-compile `cellwarp-ffi` for `aarch64-apple-ios` (device) and `aarch64-apple-ios-sim` (simulator) using `--release` (`libcellwarp_ffi.a`).
-   - Package `libcellwarp_ffi.a` + `crates/cellwarp-ffi/include/cellwarp_ffi.h` + `crates/cellwarp-ffi/include/module.modulemap` via `xcodebuild -create-xcframework` into `CellWarpFFI.xcframework` so PrismPlay only needs to drag-and-drop one `.xcframework` (or reference a local Swift Package `Package.swift` binaryTarget).
-3. **Optional Thin Swift Package (`swift/CellWarpKit/`)**
-   - Wrap the raw `CwClientCore` / `CwSession` C pointers in ARC-managed Swift classes (`deinit` calling `cw_core_free` / `cw_session_disconnect`) and Swift `Data`/struct helpers so PrismPlay's app target never touches `UnsafeMutablePointer` or manual `cw_*_free` calls.
+3. **One-Command `.xcframework` Build Script (`scripts/build_ios_xcframework.sh`)** (still open)
+   - Cross-compile `cellwarp-ffi` for `aarch64-apple-ios` (device) and `aarch64-apple-ios-sim` (simulator) using `--release` (`libcellwarp_ffi.a`). Note the new `spake2` / `curve25519-dalek` dependencies are pure Rust.
+   - Package `libcellwarp_ffi.a` + `crates/cellwarp-ffi/include/cellwarp_ffi.h` + `crates/cellwarp-ffi/include/module.modulemap` via `xcodebuild -create-xcframework` into `CellWarpFFI.xcframework`.
+4. **Optional Thin Swift Package (`swift/CellWarpKit/`)**
+   - Wrap the raw `CwClientCore` / `CwSession` C pointers in ARC-managed Swift classes (`deinit` calling `cw_core_free` / `cw_session_disconnect`) and free helpers for `CwAppStatus`/app lists.
 
 ### B. PrismPlay App Side (iOS / iPhone 15 Pro + GameSir X5 Lite)
+0. **Follow [prismplay-host-integration.md](prismplay-host-integration.md)** for pairing, session resume, apps, recovery ACKs and the dirty-frame rule.
 1. **Transport & Cellular Handoff (`NWPathMonitor`)**
-   - Persist generated client Ed25519 cert/key (`cw_identity_generate`) in Keychain/AppSupport and pin host SHA-256 fingerprint via TOFU.
+   - Persist generated client Ed25519 cert/key (`cw_identity_generate`) in Keychain/AppSupport; pair with `cw_session_pair` and pin the returned host fingerprint.
    - Run a background recv loop calling `cw_session_recv_datagram`, routing by leading byte (`0x02` video slice -> `cw_core_push_video_slice`, `0x04` audio, `0x05` HUD mask -> `cw_core_push_hud_mask`, `0x07` warp telemetry -> `cw_core_push_warp_telemetry`).
    - Hook `NWPathMonitor.pathUpdateHandler` to call `cw_session_rebind_socket` whenever interface changes (Wi-Fi <-> 5G/LTE).
 2. **Input (`GCController` -> `CwClientCore`)**
    - Read GameSir X5 Lite / USB-C controller via `GCController` (`extendedGamepad`), mapping normalized floats to full `i16` (`-32768..32767`) into `CwInputState` and calling `cw_core_push_input` on input events / high-rate poll, plus `cw_core_build_uplink_input` at 250 Hz over `cw_session_send_datagram`.
 3. **Hardware Video Decode (`VideoToolbox`)**
    - Create `VTDecompressionSession` with `kVTDecompressionPropertyKey_RealTime = true`, `kVTDecompressionPropertyKey_MaximizePowerEfficiency = false`, and `CVPixelBuffer` Metal compatibility (`kCVPixelBufferMetalCompatibilityKey = true`).
-   - Feed Annex-B HEVC (or AV1) access units from `cw_core_push_video_slice` (`CwEncodedFrame`, then immediately `cw_encoded_frame_free`), attaching `frame.ack_input_seq` to the decoded `CVPixelBuffer`. On decode error, call `cw_core_notify_decode_error` and send `cw_core_build_network_feedback`.
+   - Feed Annex-B HEVC access units from `cw_core_push_video_slice` (`CwEncodedFrame`, then `cw_encoded_frame_free`) **only when `chain_clean`**, attaching `frame.ack_input_seq` to the decoded `CVPixelBuffer`; send `cw_core_build_frame_feedback` for every decoded frame. On decode error, call `cw_core_notify_decode_error`.
 4. **120 Hz ProMotion Warp Renderer (`Metal` + `CADisplayLink`)**
    - Import the latest decoded `CVPixelBuffer` (`NV12` / `P010` planes) zero-copy via `CVMetalTextureCacheCreateTextureFromImage`.
    - Upload `CwHudMask` (`cw_core_take_dirty_hud_mask` -> `cw_hud_mask_free`) into an `MTLPixelFormatR8Unorm` texture when dirty.
@@ -81,5 +96,5 @@ Ordered from highest real-world impact to nice-to-have:
 
 ## 4. Nice-to-Have Linux Reference Client Polish (`cellwarp-client-cli`, P2)
 - Wire interactive `--hid` mouse/keyboard forwarding from `winit` events over `UplinkHidDatagram`.
-- Send `VirtualOutputOffer(refresh_mhz)` from CLI/panel refresh on session start.
+- ~~Send `VirtualOutputOffer(refresh_mhz)` from CLI/panel refresh on session start.~~ Done (`--refresh-hz`).
 - Move FFmpeg `avcodec_receive_frame` + NV12->RGBA download onto a bounded async decode worker (`sync_channel(1)`) so slice ingestion never waits ~4.2 ms during VAAPI decode.

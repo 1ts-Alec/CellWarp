@@ -80,6 +80,12 @@ impl LaunchSpec {
         self
     }
 
+    /// Append one argument.
+    pub fn with_arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
     /// Append an extra environment variable.
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
@@ -162,6 +168,13 @@ impl LaunchedGame {
         }
         // Belt and braces: the child must never inherit a host compositor socket.
         let _ = runtime;
+        // Own process group so stopping the app also stops everything a wrapper
+        // script spawned (Proton, wineserver children, launcher bridges, ...).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
 
         let child = command.spawn().map_err(|source| LaunchError::Spawn {
             program: spec.program.clone(),
@@ -212,24 +225,28 @@ impl LaunchedGame {
         self.spec.hold_on_exit
     }
 
-    /// Terminate with `SIGTERM`, escalating to `SIGKILL` after `grace`.
+    /// Terminate the whole process group with `SIGTERM`, escalating to
+    /// `SIGKILL` after `grace`. Also sweeps group members left behind after the
+    /// leader already exited (e.g. a wrapper script whose game kept running).
     pub fn terminate(&mut self, grace: Duration) {
-        if self.exited.is_some() {
+        let leader_done = matches!(self.try_wait(), Ok(Some(_)));
+        if leader_done && !group_alive(&self.child) {
             return;
         }
-        if matches!(self.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        signal(&self.child, libc_signal_term());
+        signal_group(&self.child, libc_signal_term());
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
-            if matches!(self.try_wait(), Ok(Some(_))) {
+            let _ = self.try_wait();
+            if self.exited.is_some() && !group_alive(&self.child) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        self.exited = self.child.try_wait().ok().flatten();
+        signal_group(&self.child, libc_signal_kill());
+        if self.exited.is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait().map(|st| self.exited = Some(st));
+        }
     }
 }
 
@@ -250,17 +267,41 @@ fn libc_signal_term() -> i32 {
 }
 
 #[cfg(unix)]
-fn signal(child: &Child, sig: i32) {
+fn libc_signal_kill() -> i32 {
+    9 // SIGKILL
+}
+
+#[cfg(not(unix))]
+fn libc_signal_kill() -> i32 {
+    0
+}
+
+/// Signal the child's process group (`-pgid`; the child is its own leader).
+#[cfg(unix)]
+fn signal_group(child: &Child, sig: i32) {
     if sig != 0 {
-        // SAFETY: `child.id()` is a valid pid owned by this process.
+        // SAFETY: the child was spawned with `process_group(0)`, so its pid is
+        // the pgid of a group this process created.
         unsafe {
-            libc::kill(child.id() as libc::pid_t, sig);
+            libc::kill(-(child.id() as libc::pid_t), sig);
         }
     }
 }
 
 #[cfg(not(unix))]
-fn signal(_child: &Child, _sig: i32) {}
+fn signal_group(_child: &Child, _sig: i32) {}
+
+/// Whether any process in the child's group is still alive.
+#[cfg(unix)]
+fn group_alive(child: &Child) -> bool {
+    // SAFETY: signal 0 only performs the permission/existence check.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), 0) == 0 }
+}
+
+#[cfg(not(unix))]
+fn group_alive(_child: &Child) -> bool {
+    false
+}
 
 #[cfg(test)]
 mod tests {
@@ -338,5 +379,95 @@ mod tests {
             self.args = args.iter().map(|a| (*a).to_string()).collect();
             self
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_kills_grandchildren_left_by_wrapper_scripts() {
+        let base = std::env::temp_dir().join(format!(
+            "cellwarp-launch-group-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let runtime = SessionRuntime::create_in(&base).unwrap();
+        let pid_file = base.join("grandchild.pid");
+        // Wrapper backgrounds the "game" and exits immediately, like many launchers.
+        let script = format!("sleep 60 & echo $! > {}; exit 0", pid_file.display());
+        let mut game = LaunchedGame::spawn(
+            LaunchSpec::new("sh").with_arg("-c").with_arg(script),
+            &runtime,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() || std::fs::read_to_string(&pid_file).unwrap().trim().is_empty() {
+            assert!(Instant::now() < deadline, "wrapper never wrote grandchild pid");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let grandchild: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        while game.is_running() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Leader exited, but the grandchild keeps the group alive.
+        assert!(unsafe { libc::kill(grandchild, 0) } == 0, "grandchild should still run");
+        game.terminate(Duration::from_millis(500));
+        let gone_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            // Reaped by init once orphaned; poll /proc for disappearance or zombie state.
+            let stat = std::fs::read_to_string(format!("/proc/{grandchild}/stat")).unwrap_or_default();
+            let zombie_or_gone = stat.is_empty() || stat.split_whitespace().nth(2) == Some("Z");
+            if zombie_or_gone {
+                break;
+            }
+            assert!(Instant::now() < gone_deadline, "grandchild survived group terminate");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        runtime.cleanup();
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn marker_sweep_catches_processes_that_setsid_away_from_the_group() {
+        let base = std::env::temp_dir().join(format!(
+            "cellwarp-launch-setsid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let runtime = SessionRuntime::create_in(&base).unwrap();
+        let pid_file = base.join("escaped.pid");
+        // Like Nexus's backend: the game runs in its own session/process group.
+        let script = format!("setsid sleep 60 & echo $! > {}; wait", pid_file.display());
+        let mut game = LaunchedGame::spawn(LaunchSpec::new("sh").with_arg("-c").with_arg(script), &runtime).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&pid_file).map(|s| s.trim().is_empty()).unwrap_or(true) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let escaped: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(runtime.marked_processes().contains(&escaped), "marker must be inherited");
+        game.terminate(Duration::from_millis(300));
+        assert!(unsafe { libc::kill(escaped as i32, 0) } == 0, "group kill cannot reach a setsid child");
+        let n = runtime.terminate_marked_processes(Duration::from_secs(2));
+        assert!(n >= 1);
+        let gone = Instant::now() + Duration::from_secs(3);
+        loop {
+            let stat = std::fs::read_to_string(format!("/proc/{escaped}/stat")).unwrap_or_default();
+            if stat.is_empty() || stat.split_whitespace().nth(2) == Some("Z") {
+                break;
+            }
+            assert!(Instant::now() < gone, "marked setsid child survived the sweep");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(runtime.marked_processes().is_empty());
+        runtime.cleanup();
+        std::fs::remove_dir_all(&base).ok();
     }
 }

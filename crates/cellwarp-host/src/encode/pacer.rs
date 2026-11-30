@@ -11,7 +11,7 @@ use bytes::Bytes;
 use cellwarp_protocol::fec::encode_frame_fec;
 use cellwarp_protocol::wire::{
     DownlinkVideoSliceHeader, VIDEO_FLAG_END_OF_FRAME, VIDEO_FLAG_FEC_PARITY, VIDEO_FLAG_IDR,
-    VIDEO_FLAG_INTRA_REFRESH,
+    VIDEO_FLAG_INTRA_REFRESH, VIDEO_FLAG_RECOVERY,
 };
 use cellwarp_telemetry::{HostFrameTrace, TraceWriter};
 use tracing::debug;
@@ -239,6 +239,9 @@ pub fn build_paced_frame_job(
     let mut base_flags = 0u8;
     if encoded.is_idr {
         base_flags |= VIDEO_FLAG_IDR;
+    }
+    if encoded.recovery {
+        base_flags |= VIDEO_FLAG_RECOVERY;
     }
     if encoded.intra_refresh {
         base_flags |= VIDEO_FLAG_INTRA_REFRESH;
@@ -619,6 +622,7 @@ mod tests {
             ack_input_seq: 99,
             host_encode_ts_us: 123_456,
             is_idr: false,
+            recovery: false,
             intra_refresh: true,
             data: vec![0x5A; 4_000],
             encode_duration: Duration::from_millis(2),

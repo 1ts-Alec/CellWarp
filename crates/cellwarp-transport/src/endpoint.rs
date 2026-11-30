@@ -10,7 +10,8 @@ use bytes::Bytes;
 use cellwarp_protocol::control::{ControlMessage, MAX_CONTROL_PAYLOAD};
 use rustls_pki_types::CertificateDer;
 
-use crate::config::{build_endpoint_config, build_quinn_client_config, build_quinn_server_config};
+use crate::config::{build_endpoint_config, build_quinn_client_config, build_quinn_server_config_with_trust};
+use crate::tls::ClientTrust;
 use crate::identity::{CertFingerprint, DeviceIdentity};
 use crate::TransportError;
 
@@ -206,7 +207,22 @@ impl HostEndpoint {
         trusted_clients: HashSet<CertFingerprint>,
         dev_trust_any: bool,
     ) -> Result<Self, TransportError> {
-        let server_cfg = build_quinn_server_config(identity, trusted_clients, dev_trust_any)?;
+        Self::bind_with_trust(
+            bind_addr,
+            identity,
+            Arc::new(ClientTrust::new(trusted_clients, false, dev_trust_any)),
+        )
+    }
+
+    /// Bind a host endpoint whose client pinning follows a live [`ClientTrust`]
+    /// (pairing adds clients at runtime; `allow_unpaired` admits unknown
+    /// certificates for the pairing exchange only).
+    pub fn bind_with_trust(
+        bind_addr: SocketAddr,
+        identity: &DeviceIdentity,
+        trust: Arc<ClientTrust>,
+    ) -> Result<Self, TransportError> {
+        let server_cfg = build_quinn_server_config_with_trust(identity, trust)?;
         let endpoint_cfg = build_endpoint_config()?;
         let socket = std::net::UdpSocket::bind(bind_addr)?;
         let local_addr = socket.local_addr()?;

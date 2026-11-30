@@ -7,8 +7,8 @@ pub mod opus;
 pub mod pipewire_sink;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -42,15 +42,56 @@ pub struct AudioPipelineStats {
     pub bytes_sent: u64,
 }
 
+/// Session-lifetime audio capture: the isolated PipeWire sink outlives
+/// individual client connections, so the game's audio stream stays routed to
+/// it across reconnects (instead of falling back to the desktop speakers when
+/// the sink disappears) and exists *before* the app launches.
+#[cfg(target_os = "linux")]
+pub struct SessionAudioSource {
+    mode: AudioCaptureMode,
+    _pw_sink: Option<pipewire_sink::PipeWireAudioSink>,
+    /// PCM from the sink; the active connection's encoder holds the lock.
+    pcm: Option<Arc<Mutex<Receiver<Vec<f32>>>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl SessionAudioSource {
+    /// Start capture for `mode` (`None` → `Ok(None)`).
+    pub fn start(mode: AudioCaptureMode) -> anyhow::Result<Option<Arc<Self>>> {
+        match mode {
+            AudioCaptureMode::None => Ok(None),
+            AudioCaptureMode::PipeWire => {
+                let (sink, rx) = pipewire_sink::PipeWireAudioSink::start(DEFAULT_VIRTUAL_SINK_NAME)?;
+                Ok(Some(Arc::new(Self {
+                    mode,
+                    _pw_sink: Some(sink),
+                    pcm: Some(Arc::new(Mutex::new(rx))),
+                })))
+            }
+            AudioCaptureMode::TestTone => Ok(Some(Arc::new(Self {
+                mode,
+                _pw_sink: None,
+                pcm: None,
+            }))),
+        }
+    }
+
+    pub fn mode(&self) -> AudioCaptureMode {
+        self.mode
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub struct AudioPipelineHandle {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<AudioPipelineStats>>,
-    _pw_sink: Option<pipewire_sink::PipeWireAudioSink>,
+    /// Keeps a per-connection source alive for [`Self::start`].
+    _owned_source: Option<Arc<SessionAudioSource>>,
 }
 
 #[cfg(target_os = "linux")]
 impl AudioPipelineHandle {
+    /// Start an encoder with its own capture source (torn down with the handle).
     pub fn start(
         mode: AudioCaptureMode,
         cfg: AudioStreamConfig,
@@ -58,16 +99,23 @@ impl AudioPipelineHandle {
         adaptation: Arc<HostAdaptationShared>,
         session_start: Instant,
     ) -> anyhow::Result<Self> {
-        let mut pw_sink = None;
-        let rx = match mode {
-            AudioCaptureMode::None => anyhow::bail!("audio capture mode is None"),
-            AudioCaptureMode::PipeWire => {
-                let (sink, rx) = pipewire_sink::PipeWireAudioSink::start(DEFAULT_VIRTUAL_SINK_NAME)?;
-                pw_sink = Some(sink);
-                Some(rx)
-            }
-            AudioCaptureMode::TestTone => None,
-        };
+        let source = SessionAudioSource::start(mode)?
+            .ok_or_else(|| anyhow::anyhow!("audio capture mode is None"))?;
+        let mut handle = Self::start_with_source(&source, cfg, conn, adaptation, session_start)?;
+        handle._owned_source = Some(source);
+        Ok(handle)
+    }
+
+    /// Start an encoder for one connection on a session-lifetime source.
+    pub fn start_with_source(
+        source: &Arc<SessionAudioSource>,
+        cfg: AudioStreamConfig,
+        conn: quinn::Connection,
+        adaptation: Arc<HostAdaptationShared>,
+        session_start: Instant,
+    ) -> anyhow::Result<Self> {
+        let mode = source.mode;
+        let pcm_shared = source.pcm.clone();
 
         let mut encoder = opus::OpusAudioEncoder::new(cfg.bitrate_kbps, cfg.inband_fec)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -88,6 +136,14 @@ impl AudioPipelineHandle {
                 let mut quiet_streak = 0u32;
                 let mut keepalive_counter = 0u32;
                 let mut next_tone_tick = Instant::now();
+                // One encoder consumes the session PCM at a time; a superseded
+                // connection's encoder releases the lock within one 20 ms tick.
+                let rx_guard = pcm_shared.as_ref().map(|m| m.lock().unwrap_or_else(|p| p.into_inner()));
+                let rx = rx_guard.as_deref();
+                if let Some(pcm_rx) = rx {
+                    // Drop audio queued while no client was attached.
+                    while pcm_rx.try_recv().is_ok() {}
+                }
 
                 info!(
                     ?mode,
@@ -98,7 +154,7 @@ impl AudioPipelineHandle {
                 );
 
                 while !stop_worker.load(Ordering::Relaxed) {
-                    let pcm: Vec<f32> = if let Some(ref pcm_rx) = rx {
+                    let pcm: Vec<f32> = if let Some(pcm_rx) = rx {
                         match pcm_rx.recv_timeout(Duration::from_millis(20)) {
                             Ok(buf) => buf,
                             Err(RecvTimeoutError::Timeout) => {
@@ -233,17 +289,18 @@ impl AudioPipelineHandle {
         Ok(Self {
             stop,
             thread: Some(thread),
-            _pw_sink: pw_sink,
+            _owned_source: None,
         })
     }
 
     pub fn stop(mut self) -> AudioPipelineStats {
         self.stop.store(true, Ordering::Release);
-        drop(self._pw_sink.take());
-        match self.thread.take() {
+        let stats = match self.thread.take() {
             Some(handle) => handle.join().unwrap_or_default(),
             None => AudioPipelineStats::default(),
-        }
+        };
+        drop(self._owned_source.take());
+        stats
     }
 }
 
@@ -251,9 +308,9 @@ impl AudioPipelineHandle {
 impl Drop for AudioPipelineHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        drop(self._pw_sink.take());
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+        drop(self._owned_source.take());
     }
 }

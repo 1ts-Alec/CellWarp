@@ -29,7 +29,7 @@ use tracing::{debug, info};
 
 use crate::capture::{DmaBufFrame, DmaBufPlane};
 use crate::encode::hevc_headers::{
-    pack_pps, pack_slice_header_with_qp, pack_sps, pack_vps, HevcHeaderParams,
+    pack_pps, pack_slice_header_rps, pack_sps, pack_vps, HevcHeaderParams,
 };
 
 /// Compute target compressed frame size (bytes) from target bitrate and frame rate.
@@ -43,7 +43,8 @@ fn cqp_initial_qp(coded_width: u16, coded_height: u16, bitrate_kbps: u32, fps: u
     let target_bytes = cqp_target_frame_bytes(bitrate_kbps, fps);
     (46.0 - 6.0 * (target_bytes / (3200.0 * area_scale.max(0.25))).max(0.1).log2()).clamp(20.0, 50.0)
 }
-use crate::encode::{EncodeError, EncodedFrame, GpuEncoderCapabilities, VideoEncoder};
+use crate::encode::refs::{RefManager, RefreshRequest, DPB_SURFACES};
+use crate::encode::{EncodeError, EncodedFrame, FrameParams, GpuEncoderCapabilities, VideoEncoder};
 
 const PIC_INIT_QP: u8 = 26;
 const CODED_BUF_BYTES: u32 = 2 * 1024 * 1024;
@@ -364,7 +365,7 @@ pub struct VaapiHevcEncoder {
 
     enc_cfg: VAConfigID,
     enc_ctx: VAContextID,
-    recon_surfaces: [VASurfaceID; 2],
+    recon_surfaces: [VASurfaceID; DPB_SURFACES],
     coded_buf: VABufferID,
 
     supports_rir: bool,
@@ -372,9 +373,8 @@ pub struct VaapiHevcEncoder {
     max_roi_regions: usize,
 
     frame_idx: u32,
-    poc_since_idr: u32,
+    refs: RefManager,
     rir_step: u16,
-    recon_idx: usize,
     seq_dirty: bool,
     current_qp: f64,
 }
@@ -519,7 +519,7 @@ impl VaapiHevcEncoder {
         };
         va_check(st, "vaCreateConfig(HEVC)")?;
 
-        let mut recon_surfaces = [VA_INVALID_SURFACE; 2];
+        let mut recon_surfaces = [VA_INVALID_SURFACE; DPB_SURFACES];
         let st = unsafe {
             vaCreateSurfaces(
                 va.dpy,
@@ -534,7 +534,9 @@ impl VaapiHevcEncoder {
         };
         va_check(st, "vaCreateSurfaces(HEVC recon)")?;
 
-        let mut enc_surfaces = [vpp_out_surface, recon_surfaces[0], recon_surfaces[1]];
+        let mut enc_surfaces = Vec::with_capacity(1 + DPB_SURFACES);
+        enc_surfaces.push(vpp_out_surface);
+        enc_surfaces.extend_from_slice(&recon_surfaces);
         let mut enc_ctx: VAContextID = VA_INVALID_ID;
         let st = unsafe {
             vaCreateContext(
@@ -604,9 +606,8 @@ impl VaapiHevcEncoder {
             supports_roi_qp_delta: caps.roi_rc_qp_delta,
             max_roi_regions: usize::from(caps.max_roi_regions),
             frame_idx: 0,
-            poc_since_idr: 0,
+            refs: RefManager::new(),
             rir_step: 0,
-            recon_idx: 0,
             seq_dirty: false,
             current_qp: cqp_initial_qp(coded_width, coded_height, config.bitrate_kbps, config.fps),
         })
@@ -841,13 +842,25 @@ impl VideoEncoder for VaapiHevcEncoder {
         Ok(())
     }
 
+    fn on_frame_acked(&mut self, frame_id: u32) {
+        self.refs.on_clean_ack(frame_id);
+    }
+
+    fn set_ack_latency_frames(&mut self, frames: u32) {
+        self.refs.set_ack_latency_frames(frames);
+    }
+
     fn encode_dmabuf(
         &mut self,
         frame: &DmaBufFrame,
-        ack_input_seq: u32,
-        host_encode_ts_us: u32,
-        force_idr: bool,
+        params: FrameParams,
     ) -> Result<EncodedFrame, EncodeError> {
+        let FrameParams {
+            frame_id,
+            ack_input_seq,
+            host_encode_ts_us,
+            refresh,
+        } = params;
         let t_start = Instant::now();
 
         // 1. Zero-copy DMA-BUF import + VPP into VRAM NV12/P010 surface.
@@ -859,16 +872,21 @@ impl VideoEncoder for VaapiHevcEncoder {
         }
         vpp_res?;
 
-        let is_idr = self.frame_idx == 0 || force_idr;
+        let refresh = if self.frame_idx == 0 {
+            RefreshRequest::Idr
+        } else {
+            refresh
+        };
+        let plan = self.refs.plan(refresh);
+        let is_idr = plan.is_idr;
         if is_idr {
-            self.poc_since_idr = 0;
             self.rir_step = 0;
         }
 
-        let curr_recon = self.recon_surfaces[self.recon_idx];
-        let prev_recon = self.recon_surfaces[1 - self.recon_idx];
-        let curr_poc = (self.poc_since_idr % 256) as i32;
-        let prev_poc = (self.poc_since_idr.saturating_sub(1) % 256) as i32;
+        let curr_recon = self.recon_surfaces[plan.cur_slot];
+        // Full POC to VAAPI; only the 8-bit LSB goes into the slice header.
+        let curr_poc = plan.cur_poc;
+        let reference = plan.reference();
 
         let mut frame_buffers: Vec<VABufferID> = Vec::with_capacity(16);
         // Keep VAEncROI slice alive until after vaEndPicture.
@@ -1011,11 +1029,13 @@ impl VideoEncoder for VaapiHevcEncoder {
                 nal_unit_type: if is_idr { 19 } else { 1 }, // IDR_W_RADL : TRAIL_R
                 ..Default::default()
             };
-            if !is_idr {
-                pic.reference_frames[0] = VAPictureHEVC {
-                    picture_id: prev_recon,
-                    pic_order_cnt: prev_poc,
-                    flags: VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE,
+            // DPB = every picture in this frame's RPS; only the chosen reference is
+            // marked as used by the current picture.
+            for (i, r) in plan.rps.iter().enumerate() {
+                pic.reference_frames[i] = VAPictureHEVC {
+                    picture_id: self.recon_surfaces[r.slot],
+                    pic_order_cnt: r.poc,
+                    flags: if r.used { VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE } else { 0 },
                     ..Default::default()
                 };
             }
@@ -1051,8 +1071,10 @@ impl VideoEncoder for VaapiHevcEncoder {
                 frame_buffers.push(hdr_d);
             }
 
+            let rps_deltas: Vec<(i32, bool)> =
+                plan.rps.iter().map(|r| (r.poc - curr_poc, r.used)).collect();
             let packed_slice =
-                pack_slice_header_with_qp(is_idr, (curr_poc & 0xFF) as u8, qp_delta);
+                pack_slice_header_rps(is_idr, (curr_poc & 0xFF) as u8, &rps_deltas, qp_delta);
             let [slice_hdr_p, slice_hdr_d] = create_packed_header_buffers(
                 self.va.dpy,
                 self.enc_ctx,
@@ -1076,8 +1098,13 @@ impl VideoEncoder for VaapiHevcEncoder {
                 slice_qp_delta: i8::try_from(qp_delta).unwrap_or(0),
                 ..Default::default()
             };
-            if !is_idr {
-                slice.ref_pic_list0[0] = pic.reference_frames[0];
+            if let Some(r) = reference {
+                slice.ref_pic_list0[0] = VAPictureHEVC {
+                    picture_id: self.recon_surfaces[r.slot],
+                    pic_order_cnt: r.poc,
+                    flags: VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE,
+                    ..Default::default()
+                };
             }
             unsafe {
                 let sbits = &mut slice.slice_fields.bits;
@@ -1126,24 +1153,31 @@ impl VideoEncoder for VaapiHevcEncoder {
         }
         drop(va_rois);
 
-        let data = encode_res?;
-        if !is_idr && data.len() >= 400 {
+        let data = match encode_res {
+            Ok(d) => d,
+            Err(e) => {
+                self.refs.abort(&plan);
+                return Err(e);
+            }
+        };
+        self.refs.commit(&plan, frame_id);
+        // Recovery frames reference an older anchor, so their size says little
+        // about steady-state QP; keep them out of the CQP feedback loop.
+        if !is_idr && !plan.is_recovery && data.len() >= 400 {
             let target_bytes = cqp_target_frame_bytes(self.config.bitrate_kbps, self.config.fps);
             let err_qp = 6.0 * ((data.len() as f64) / target_bytes.max(512.0)).log2();
             let gain = if err_qp > 0.0 { 0.40 } else { 0.22 };
             let step = (err_qp * gain).clamp(-2.0, 4.0);
             self.current_qp = (self.current_qp + step).clamp(16.0, 51.0);
         }
-        let out_frame_id = self.frame_idx;
         self.frame_idx = self.frame_idx.wrapping_add(1);
-        self.poc_since_idr = self.poc_since_idr.wrapping_add(1);
-        self.recon_idx = 1 - self.recon_idx;
 
         Ok(EncodedFrame {
-            frame_id: out_frame_id,
+            frame_id,
             ack_input_seq,
             host_encode_ts_us,
             is_idr,
+            recovery: plan.is_recovery,
             intra_refresh: !is_idr && self.supports_rir && self.config.intra_refresh_frames > 0,
             data,
             encode_duration: t_start.elapsed(),
@@ -1157,7 +1191,11 @@ impl Drop for VaapiHevcEncoder {
             let _ = vaDestroyBuffer(self.va.dpy, self.coded_buf);
             let _ = vaDestroyContext(self.va.dpy, self.enc_ctx);
             let _ = vaDestroyConfig(self.va.dpy, self.enc_cfg);
-            let _ = vaDestroySurfaces(self.va.dpy, self.recon_surfaces.as_mut_ptr(), 2);
+            let _ = vaDestroySurfaces(
+                self.va.dpy,
+                self.recon_surfaces.as_mut_ptr(),
+                DPB_SURFACES as i32,
+            );
 
             let _ = vaDestroyContext(self.va.dpy, self.vpp_ctx);
             let _ = vaDestroyConfig(self.va.dpy, self.vpp_cfg);

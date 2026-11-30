@@ -1,0 +1,10 @@
+{
+  "profile": "wifi-baseline",
+  "expected_rtt_ms": 0.2,
+  "measured_rtt_ms": 0.021,
+  "expected_loss_pct": 0.0,
+  "measured_loss_pct": 0.0,
+  "bandwidth_cap_kbps": 0,
+  "ok": true,
+  "details": "verified: qdisc noqueue 0: root refcnt 2 ; | qdisc noqueue 0: root refcnt 2 ;"
+}

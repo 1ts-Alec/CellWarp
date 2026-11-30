@@ -88,6 +88,18 @@ apply_profile() {
             rtt_min_ok="80.0"
             rtt_max_ok="170.0"
             ;;
+        cellular-rtt-step|cellular-drive)
+            # Start on a fast, close cell: 20 Mbit, ~30 ms RTT. The background
+            # timeline then changes propagation delay (and bandwidth) mid-run.
+            ip netns exec "$host_ns" tc qdisc add dev "$veth_host" root handle 1: tbf rate 20mbit burst 64kbit latency 120ms
+            ip netns exec "$host_ns" tc qdisc add dev "$veth_host" parent 1:1 handle 10: netem delay 15ms 2ms loss 0.2%
+            ip netns exec "$client_ns" tc qdisc add dev "$veth_client" root netem delay 15ms 2ms 25%
+            exp_rtt_ms="30.0"
+            exp_loss_pct="0.2"
+            bw_cap_kbps="20000"
+            rtt_min_ok="15.0"
+            rtt_max_ok="60.0"
+            ;;
         *)
             echo "error: unknown cellular profile '$profile'" >&2
             exit 2
@@ -172,6 +184,37 @@ start_background() {
                 sleep "$d2"
                 echo "==> [cellular-swing] recovering tbf up to 6 mbit..." >&2
                 ip netns exec "$host_ns" tc qdisc change dev "$veth_host" root handle 1: tbf rate 6mbit burst 32kbit latency 120ms 2>/dev/null || true
+            ) &
+            echo $! >> "$pidfile"
+            ;;
+        cellular-rtt-step)
+            # Sudden handover to a far/congested cell at T/2: RTT 30 -> 200 ms and
+            # 20 -> 8 Mbit at once. Exercises the OWD path-change rebase: video
+            # should recover to full rate within a few seconds, not ~10-15 s.
+            local t_step=$(( seconds / 2 ))
+            [[ "$t_step" -lt 2 ]] && t_step=2
+            (
+                sleep "$t_step"
+                echo "==> [cellular-rtt-step] handover: RTT 30 -> 200 ms, 20 -> 8 Mbit" >&2
+                ip netns exec "$host_ns" tc qdisc change dev "$veth_host" root handle 1: tbf rate 8mbit burst 32kbit latency 200ms 2>/dev/null || true
+                ip netns exec "$host_ns" tc qdisc change dev "$veth_host" parent 1:1 handle 10: netem delay 100ms 10ms loss 0.5% 2>/dev/null || true
+                ip netns exec "$client_ns" tc qdisc change dev "$veth_client" root netem delay 100ms 10ms 25% 2>/dev/null || true
+            ) &
+            echo $! >> "$pidfile"
+            ;;
+        cellular-drive)
+            # Gradual drift over the run (driving away from a tower): RTT ramps
+            # 30 -> 200 ms and bandwidth 20 -> 6 Mbit in 1 s steps.
+            (
+                for (( i = 1; i <= seconds; i++ )); do
+                    sleep 1
+                    local one_way=$(( 15 + (85 * i) / seconds ))
+                    local kbit=$(( 20000 - (14000 * i) / seconds ))
+                    ip netns exec "$host_ns" tc qdisc change dev "$veth_host" root handle 1: tbf rate "${kbit}kbit" burst 32kbit latency 200ms 2>/dev/null || true
+                    ip netns exec "$host_ns" tc qdisc change dev "$veth_host" parent 1:1 handle 10: netem delay "${one_way}ms" 5ms loss 0.5% 2>/dev/null || true
+                    ip netns exec "$client_ns" tc qdisc change dev "$veth_client" root netem delay "${one_way}ms" 5ms 25% 2>/dev/null || true
+                done
+                echo "==> [cellular-drive] reached ~200 ms RTT / 6 Mbit" >&2
             ) &
             echo $! >> "$pidfile"
             ;;

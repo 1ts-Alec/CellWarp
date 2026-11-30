@@ -16,7 +16,7 @@ use calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction};
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Format, Fourcc, Modifier};
-use smithay::backend::egl::context::{GlAttributes, PixelFormatRequirements};
+use smithay::backend::egl::context::{ContextPriority, GlAttributes, PixelFormatRequirements};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::element::surface::{
     render_elements_from_surface_tree, WaylandSurfaceRenderElement,
@@ -977,17 +977,32 @@ fn create_renderer(
     // SAFETY: the EGL display takes ownership of the GBM device handle.
     let egl_display = unsafe { EGLDisplay::new(egl_gbm) }
         .map_err(|e| CompositorError::Renderer(format!("EGL display creation failed: {e}")))?;
-    let context = EGLContext::new_with_config(
+    let gl_attrs = GlAttributes {
+        version: (3, 0),
+        profile: None,
+        debug: false,
+        vsync: false,
+    };
+    // High GPU scheduling priority (EGL_IMG_context_priority) so the session
+    // compositor is not stuck behind desktop/game GFX work (Phase 6 saw
+    // ~10-15 ms stalls from desktop contention). amdgpu may refuse HIGH without
+    // CAP_SYS_NICE, and the hint may be silently ignored; fall back to default.
+    let context = match EGLContext::new_with_config_and_priority(
         &egl_display,
-        GlAttributes {
-            version: (3, 0),
-            profile: None,
-            debug: false,
-            vsync: false,
-        },
+        gl_attrs,
         PixelFormatRequirements::_8_bit(),
-    )
-    .map_err(|e| CompositorError::Renderer(format!("EGL context creation failed: {e}")))?;
+        ContextPriority::High,
+    ) {
+        Ok(ctx) => {
+            tracing::info!("headless compositor EGL context requested with HIGH priority");
+            ctx
+        }
+        Err(e) => {
+            tracing::warn!("high-priority EGL context unavailable ({e}); using default priority");
+            EGLContext::new_with_config(&egl_display, gl_attrs, PixelFormatRequirements::_8_bit())
+                .map_err(|e| CompositorError::Renderer(format!("EGL context creation failed: {e}")))?
+        }
+    };
     let renderer = unsafe { GlesRenderer::new(context) }
         .map_err(|e| CompositorError::Renderer(format!("GLES renderer creation failed: {e}")))?;
     Ok((renderer, allocator))

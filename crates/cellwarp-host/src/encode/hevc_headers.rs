@@ -1,6 +1,8 @@
 //! ITU-T H.265 / HEVC Annex-B parameter set (VPS, SPS, PPS) generator for
 //! VAAPI packed headers (`VAEncPackedHeaderSequence` / `VAEncPackedHeaderPicture`).
 
+use crate::encode::refs::SPS_MAX_DEC_PIC_BUFFERING_MINUS1;
+
 /// Parameters used to synthesize matching HEVC VPS, SPS, and PPS NAL units.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct HevcHeaderParams {
@@ -149,7 +151,8 @@ pub fn pack_vps(params: &HevcHeaderParams) -> Vec<u8> {
     write_profile_tier_level(&mut w, params.profile_idc, params.level_idc);
 
     w.write_bit(0); // vps_sub_layer_ordering_info_present_flag
-    w.write_ue(1); // vps_max_dec_pic_buffering_minus1[0]
+    // DPB holds prev + confirmed anchor + pending anchor candidates (see `encode::refs`).
+    w.write_ue(SPS_MAX_DEC_PIC_BUFFERING_MINUS1); // vps_max_dec_pic_buffering_minus1[0]
     w.write_ue(0); // vps_max_num_reorder_pics[0]
     w.write_ue(0); // vps_max_latency_increase_plus1[0]
     w.write_bits(0, 6); // vps_max_layer_id
@@ -193,7 +196,7 @@ pub fn pack_sps(params: &HevcHeaderParams) -> Vec<u8> {
     w.write_ue(4); // log2_max_pic_order_cnt_lsb_minus4 (MaxPicOrderCntLsb = 256)
 
     w.write_bit(0); // sps_sub_layer_ordering_info_present_flag
-    w.write_ue(1); // sps_max_dec_pic_buffering_minus1[0]
+    w.write_ue(SPS_MAX_DEC_PIC_BUFFERING_MINUS1); // sps_max_dec_pic_buffering_minus1[0]
     w.write_ue(0); // sps_max_num_reorder_pics[0]
     w.write_ue(0); // sps_max_latency_increase_plus1[0]
 
@@ -299,9 +302,29 @@ pub fn pack_slice_header(is_idr: bool, pic_order_cnt_lsb: u8) -> Vec<u8> {
 
 /// Build an Annex-B HEVC slice segment header with an explicit `slice_qp_delta`
 /// (`FrameQP = pic_init_qp + slice_qp_delta`), matching [`pack_sps`] and [`pack_pps`].
+///
+/// P-frames reference only the previous picture (`delta_poc = -1`).
 pub fn pack_slice_header_with_qp(
     is_idr: bool,
     pic_order_cnt_lsb: u8,
+    slice_qp_delta: i32,
+) -> Vec<u8> {
+    let rps: &[(i32, bool)] = if is_idr { &[] } else { &[(-1, true)] };
+    pack_slice_header_rps(is_idr, pic_order_cnt_lsb, rps, slice_qp_delta)
+}
+
+/// Build an Annex-B HEVC slice segment header carrying an explicit inline
+/// short-term reference picture set.
+///
+/// `rps` lists `(delta_poc, used_by_curr_pic)` for every picture the decoder must
+/// keep, with strictly negative, strictly decreasing `delta_poc` values (closest
+/// first). Pictures not listed are dropped from the decoder DPB, so retained
+/// anchors must be repeated in every frame's RPS. Exactly one entry should be
+/// `used` (it becomes `RefPicList0[0]` because `num_ref_idx_l0_active = 1`).
+pub fn pack_slice_header_rps(
+    is_idr: bool,
+    pic_order_cnt_lsb: u8,
+    rps: &[(i32, bool)],
     slice_qp_delta: i32,
 ) -> Vec<u8> {
     let nal_unit_type = if is_idr { 19 } else { 1 };
@@ -315,11 +338,17 @@ pub fn pack_slice_header_with_qp(
     if !is_idr {
         w.write_bits(u32::from(pic_order_cnt_lsb), 8); // slice_pic_order_cnt_lsb
         w.write_bit(0); // short_term_ref_pic_set_sps_flag (inline RPS)
-        w.write_ue(1); // num_negative_pics
+        // st_ref_pic_set(num_short_term_ref_pic_sets = 0): no inter_ref_pic_set_prediction_flag.
+        w.write_ue(rps.len() as u32); // num_negative_pics
         w.write_ue(0); // num_positive_pics
-        w.write_ue(0); // delta_poc_s0_minus1[0] -> -1
-        w.write_bit(1); // used_by_curr_pic_s0_flag[0]
-        w.write_bit(0); // num_ref_idx_active_override_flag
+        let mut prev_delta = 0i32;
+        for &(delta, used) in rps {
+            debug_assert!(delta < prev_delta, "RPS deltas must be negative and decreasing");
+            w.write_ue((prev_delta - delta - 1) as u32); // delta_poc_s0_minus1[i]
+            w.write_bit(u8::from(used)); // used_by_curr_pic_s0_flag[i]
+            prev_delta = delta;
+        }
+        w.write_bit(0); // num_ref_idx_active_override_flag (PPS default: 1 active ref)
         w.write_ue(0); // five_minus_max_num_merge_cand -> max_num_merge_cand = 5
     }
     w.write_se(slice_qp_delta.clamp(-26, 25)); // slice_qp_delta
@@ -379,6 +408,15 @@ mod tests {
 
         assert_eq!(scan_annex_b_nal_types(&stream), vec![32, 33, 34, 19]);
         assert_eq!(scan_annex_b_nal_types(&pack_slice_header(false, 1)), vec![1]);
+        // The legacy prev-only header is exactly the single-entry explicit RPS.
+        assert_eq!(
+            pack_slice_header_with_qp(false, 7, -3),
+            pack_slice_header_rps(false, 7, &[(-1, true)], -3)
+        );
+        assert_eq!(
+            scan_annex_b_nal_types(&pack_slice_header_rps(false, 9, &[(-1, false), (-6, true), (-14, false)], 2)),
+            vec![1]
+        );
 
         // Ensure emulation prevention prevents stray start codes inside RBSP payloads.
         let escaped = wrap_annex_b_nal(33, &[0x00, 0x00, 0x00, 0x00, 0x01, 0xAA]);

@@ -8,7 +8,15 @@ use crate::input::InputState;
 use crate::ProtocolError;
 
 /// Wire protocol version negotiated during the control-stream handshake.
-pub const PROTOCOL_VERSION: u8 = 1;
+///
+/// * `1` — Phases 1–6.
+/// * `2` — Phase 7 host: ACK-driven RPS recovery (`VIDEO_FLAG_RECOVERY`,
+///   `FEEDBACK_FLAG_REF_CLEAN`), persistent sessions, pairing, and app launching.
+///   All v2 additions are new flags/messages, so v1 peers keep working.
+pub const PROTOCOL_VERSION: u8 = 2;
+
+/// Oldest peer protocol version this build still interoperates with.
+pub const MIN_COMPATIBLE_PROTOCOL_VERSION: u8 = 1;
 
 /// Maximum video slice payload carried after [`DownlinkVideoSliceHeader`] (20 + 1180 = 1200 bytes).
 pub const MAX_VIDEO_SLICE_PAYLOAD: usize = 1180;
@@ -27,16 +35,28 @@ pub const VIDEO_FLAG_FEC_PARITY: u8 = 1 << 1;
 pub const VIDEO_FLAG_END_OF_FRAME: u8 = 1 << 2;
 /// Video slice belongs to an IDR frame (initial connect / recovery).
 pub const VIDEO_FLAG_IDR: u8 = 1 << 3;
+/// Recovery P-frame: references only a picture the client previously reported
+/// with [`FEEDBACK_FLAG_REF_CLEAN`], so the client's reference chain is intact
+/// again from this frame on (treat like an IDR for chain-tracking purposes).
+pub const VIDEO_FLAG_RECOVERY: u8 = 1 << 4;
 
-/// Client requests an immediate IDR recovery frame from the host encoder.
+/// Client lost its reference chain and asks for recovery. Since protocol v2 the
+/// host answers with a [`VIDEO_FLAG_RECOVERY`] P-frame when it has a confirmed
+/// anchor and only falls back to an IDR otherwise.
 pub const FEEDBACK_FLAG_REQUEST_IDR: u8 = 1 << 0;
+/// `ack_frame_id` was decoded with an intact reference chain (complete, and
+/// every picture back to the last IDR / recovery frame was complete too). The
+/// host may use it as a recovery anchor. Only set this for genuinely clean
+/// frames: a false claim makes recovery frames decode against corrupt pixels.
+pub const FEEDBACK_FLAG_REF_CLEAN: u8 = 1 << 1;
 
 /// Audio packet is a lightweight silence/keepalive notification (`payload_len == 0`).
 pub const AUDIO_FLAG_SILENCE: u8 = 1 << 0;
 
 /// Client acknowledges receiving FEC parity slices on the link.
 pub const FEEDBACK_NET_FLAG_FEC_ACTIVE: u8 = 1 << 0;
-/// Client requests an immediate IDR recovery frame due to unrecoverable frame gap/reference loss.
+/// Client lost its reference chain (unrecoverable frame gap / decode error) and
+/// asks for recovery (v2: recovery P-frame if possible, else IDR).
 pub const FEEDBACK_NET_FLAG_REQUEST_IDR: u8 = 1 << 1;
 
 /// HUD mask datagram indicates masking should be active in client fragment shader.

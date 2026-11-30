@@ -12,6 +12,8 @@ rustls-pki-types = { workspace = true }
 rcgen = { workspace = true }
 pem = { workspace = true }
 sha2 = { workspace = true }
+spake2 = { workspace = true }
+ring = { workspace = true }
 bytes = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }

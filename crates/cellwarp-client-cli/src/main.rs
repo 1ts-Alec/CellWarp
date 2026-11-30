@@ -192,6 +192,33 @@ struct Args {
     /// Trigger QUIC connection migration after N seconds in video mode (0 = off).
     #[arg(long, default_value_t = 0)]
     migrate_at_secs: u64,
+
+    /// Pair with the host: prints a PIN to enter with `cellwarp-host pair`,
+    /// then remembers the host fingerprint in `<data-dir>/known_hosts.txt`.
+    #[arg(long)]
+    pair: bool,
+
+    /// Name this device presents to the host when pairing.
+    #[arg(long, default_value = "cellwarp-client-cli")]
+    device_name: String,
+
+    /// Print the host's app catalog and exit.
+    #[arg(long)]
+    list_apps: bool,
+
+    /// Launch this catalog app after connecting (no-op if it is already running).
+    #[arg(long)]
+    app: Option<String>,
+
+    /// End the host session (stop the game) on exit instead of leaving it
+    /// running for a later resume.
+    #[arg(long)]
+    end_session_on_exit: bool,
+
+    /// Ask the host to clock its headless virtual output at this refresh rate
+    /// (sends `VirtualOutputOffer`; e.g. 120 for a 120 Hz panel).
+    #[arg(long)]
+    refresh_hz: Option<u16>,
 }
 
 fn build_video_offer(args: &Args) -> VideoStreamConfig {
@@ -339,7 +366,8 @@ async fn run_video_session(
         client_name: "cellwarp-video-client".to_string(),
         ring_capacity: 2048,
     });
-    let _hello = session.handshake(&mut ctrl).await?;
+    let hello = session.handshake(&mut ctrl).await?;
+    session_preamble(args, &mut ctrl, hello.protocol_version).await?;
 
     let accepted_warp = ClientSession::negotiate_warp(
         &mut ctrl,
@@ -355,6 +383,20 @@ async fn run_video_session(
     )
     .await?;
     info!(?accepted_warp, "negotiated Phase 4 warp parameters");
+
+    if let Some(hz) = args.refresh_hz {
+        let applied = ClientSession::negotiate_virtual_output(
+            &mut ctrl,
+            cellwarp_protocol::control::VirtualOutputMode {
+                width: args.width,
+                height: args.height,
+                refresh_mhz: u32::from(hz.clamp(24, 240)) * 1_000,
+                overscan_pct: if accepted_warp.enabled { accepted_warp.overscan_pct } else { 0 },
+            },
+        )
+        .await?;
+        info!(?applied, "host applied virtual output mode");
+    }
 
     let accepted = ClientSession::negotiate_video(&mut ctrl, offer).await?;
     info!(?accepted, "negotiated video stream");
@@ -456,6 +498,7 @@ async fn run_video_session(
 
     let mut reassembler = FrameReassembler::default();
     let mut decoded_count = 0u64;
+    let mut skipped_dirty_frames = 0u64;
     let mut total_decode_us = 0u64;
     let mut latest_ack_seq = 0u32;
     let mut warp_updates = 0u64;
@@ -605,6 +648,16 @@ async fn run_video_session(
                 let Some(encoded) = reassembler.push_slice(hdr, payload, recv_us) else {
                     continue;
                 };
+                // Never feed a frame whose reference chain is broken: decoders
+                // (FFmpeg/VAAPI here, VideoToolbox on iOS) may fail building its
+                // RPS and evict the host's recovery anchor with it. Holding the
+                // DPB at the last clean frame keeps the anchor, so the next
+                // VIDEO_FLAG_RECOVERY / IDR frame decodes cleanly; the renderer
+                // keeps warping the last clean picture meanwhile.
+                if !encoded.chain_clean {
+                    skipped_dirty_frames += 1;
+                    continue;
+                }
 
                 let t_dec = Instant::now();
                 let decode_ts_us = start.elapsed().as_micros() as u32;
@@ -692,7 +745,7 @@ async fn run_video_session(
         .unwrap_or_default();
     let (gx, gy) = headless_warp.gains();
     println!(
-        "Video Telemetry Summary: decoded_frames={}, dropped_frames={}, fec_recovered_slices={}, avg_fps={:.2}, avg_decode_ms={:.2}, qdelay_ms={:.2}, loss_permille={}, hw_vaapi={}, audio_frames={}, audio_fec={}, audio_plc={}, audio_silence={}, warp_updates={}, warp_locked={}, gain=({:.3},{:.3}), hud_tiles={}, input_unrecoverable_gaps={}, trace_written={}, trace_dropped={}",
+        "Video Telemetry Summary: decoded_frames={}, skipped_dirty_frames={skipped_dirty_frames}, dropped_frames={}, fec_recovered_slices={}, avg_fps={:.2}, avg_decode_ms={:.2}, qdelay_ms={:.2}, loss_permille={}, hw_vaapi={}, audio_frames={}, audio_fec={}, audio_plc={}, audio_silence={}, warp_updates={}, warp_locked={}, gain=({:.3},{:.3}), hud_tiles={}, input_unrecoverable_gaps={}, trace_written={}, trace_dropped={}",
         decoded_count,
         reassembler.total_frames_dropped(),
         reassembler.total_fec_recovered_slices(),
@@ -717,8 +770,108 @@ async fn run_video_session(
 
     adapt_reader.abort();
     let _ = adapt_reader.await;
+    if args.end_session_on_exit && ctrl_tx.send(&ControlMessage::EndSession).await.is_ok() {
+        info!("asked host to end the session");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
     quic_conn.close(0u32.into(), b"done");
     endpoint.close();
+    Ok(())
+}
+
+/// v2 session handling right after the handshake: report resume state and
+/// launch the requested app.
+async fn session_preamble(
+    args: &Args,
+    ctrl: &mut cellwarp_transport::ControlChannel,
+    host_version: u8,
+) -> anyhow::Result<()> {
+    if host_version < 2 {
+        if args.app.is_some() || args.list_apps {
+            anyhow::bail!("host speaks protocol v{host_version}; app launching needs v2");
+        }
+        return Ok(());
+    }
+    if args.list_apps {
+        for app in ClientSession::list_apps(ctrl).await? {
+            println!("{}\t{}", app.id, app.name);
+        }
+        std::process::exit(0);
+    }
+    let info = ClientSession::query_session(ctrl).await?;
+    info!(
+        resumed = info.resumed,
+        app = %info.app.app_id,
+        app_state = ?info.app.state,
+        linger_secs = info.linger_secs,
+        "host session"
+    );
+    if let Some(app_id) = &args.app {
+        let st = ClientSession::launch_app(ctrl, app_id).await?;
+        if st.state == cellwarp_protocol::control::AppRunState::Failed {
+            anyhow::bail!("host could not launch '{app_id}': {}", st.message);
+        }
+        info!(app_id, pid = st.pid, "app running on host");
+    }
+    Ok(())
+}
+
+fn known_hosts_path(args: &Args) -> PathBuf {
+    args.data_dir.join("known_hosts.txt")
+}
+
+/// Host fingerprint remembered for `args.server` by `--pair`.
+fn known_host(args: &Args) -> Option<CertFingerprint> {
+    let text = std::fs::read_to_string(known_hosts_path(args)).ok()?;
+    let key = args.server.to_string();
+    text.lines().find_map(|l| {
+        let (addr, fp) = l.split_once(char::is_whitespace)?;
+        (addr == key).then(|| fp.trim().parse().ok()).flatten()
+    })
+}
+
+async fn run_pairing(args: &Args, identity: &DeviceIdentity) -> anyhow::Result<()> {
+    let bind_addr = match args.server {
+        SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0),
+    };
+    let pinned: HashSet<CertFingerprint> = args.trusted_hosts.iter().copied().collect();
+    let trust_any = pinned.is_empty();
+    let endpoint = ClientEndpoint::bind(bind_addr, identity, pinned, trust_any)?;
+    let conn = endpoint.connect(args.server, &args.server_name).await?;
+    let host_fp = conn
+        .peer_fingerprint()
+        .ok_or_else(|| anyhow::anyhow!("host presented no certificate"))?;
+    let pin = cellwarp_transport::pairing::generate_pin();
+    println!();
+    println!("  Pairing PIN: {} {}", &pin[..3], &pin[3..]);
+    println!("  On the host run `cellwarp-host pair` and enter this PIN.");
+    println!("  Host fingerprint: {host_fp}");
+    println!();
+    let (quic, mut ctrl) = conn.split();
+    let result = tokio::time::timeout(
+        Duration::from_secs(150),
+        ClientSession::pair(&mut ctrl, &args.device_name, &pin, identity.fingerprint, host_fp),
+    )
+    .await;
+    quic.close(0u32.into(), b"pairing done");
+    match result {
+        Err(_) => anyhow::bail!("pairing timed out"),
+        Ok(Err(e)) => anyhow::bail!("{e}"),
+        Ok(Ok(())) => {}
+    }
+    let path = known_hosts_path(args);
+    let key = args.server.to_string();
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.split_whitespace().next() != Some(key.as_str()))
+        .map(str::to_string)
+        .collect();
+    lines.push(format!("{key} {host_fp}"));
+    std::fs::create_dir_all(&args.data_dir)?;
+    std::fs::write(&path, lines.join("\n") + "\n")?;
+    println!("Paired. Host fingerprint saved to {}.", path.display());
     Ok(())
 }
 
@@ -737,9 +890,22 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let trusted: HashSet<CertFingerprint> = args.trusted_hosts.iter().copied().collect();
+    if args.pair {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(run_pairing(&args, &identity));
+    }
+
+    let mut trusted: HashSet<CertFingerprint> = args.trusted_hosts.iter().copied().collect();
+    if trusted.is_empty() {
+        if let Some(fp) = known_host(&args) {
+            info!(host = %args.server, fingerprint = %fp, "using host fingerprint saved by --pair");
+            trusted.insert(fp);
+        }
+    }
     if !args.dev_pair && trusted.is_empty() {
-        anyhow::bail!("no trusted host configured; pass --trust-host <SHA256> or --dev-pair");
+        anyhow::bail!(
+            "no trusted host configured; run with --pair first, or pass --trust-host <SHA256> / --dev-pair"
+        );
     }
 
     if args.video_window {

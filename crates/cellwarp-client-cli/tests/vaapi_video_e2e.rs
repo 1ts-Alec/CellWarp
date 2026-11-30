@@ -22,7 +22,7 @@ use cellwarp_host::capture::DmaBufFrame;
 use cellwarp_host::encode::hevc_headers::scan_annex_b_nal_types;
 use cellwarp_host::encode::pipeline::{slice_and_send_frame, VideoPipelineStats};
 use cellwarp_host::encode::vaapi::GbmTestPatternSource;
-use cellwarp_host::encode::{create_best_encoder, probe_gpu_capabilities};
+use cellwarp_host::encode::{create_best_encoder, probe_gpu_capabilities, FrameParams, RefreshRequest};
 use cellwarp_host::input_rx::HostInputReceiver;
 use cellwarp_host::uinput::MockVirtualGamepad;
 use cellwarp_protocol::control::ControlMessage;
@@ -181,7 +181,15 @@ async fn run_gpu_pipeline_for_format(pix_fmt: PixelFormat) {
             let host_ts = start.elapsed().as_micros() as u32;
 
             let encoded = encoder
-                .encode_dmabuf(&claimed, ack_seq, host_ts, force_idr)
+                .encode_dmabuf(
+                    &claimed,
+                    FrameParams {
+                        frame_id: frame_num,
+                        ack_input_seq: ack_seq,
+                        host_encode_ts_us: host_ts,
+                        refresh: if force_idr { RefreshRequest::Idr } else { RefreshRequest::None },
+                    },
+                )
                 .unwrap();
             drop(claimed);
 

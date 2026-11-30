@@ -1,0 +1,24 @@
+# CellWarp host daemon as a systemd *user* service.
+# Install with scripts/install-host-service.sh, then:
+#   systemctl --user enable --now cellwarp-host
+#   journalctl --user -u cellwarp-host -f
+[Unit]
+Description=CellWarp cellular game streaming host
+Documentation=file:///home/%u/cellwarp/docs/host-daemon.md
+# PipeWire provides the isolated per-session audio sink.
+Wants=pipewire.service
+After=pipewire.service
+
+[Service]
+Type=simple
+# Flags live in host.env as CELLWARP_HOST_ARGS (word-split by systemd).
+EnvironmentFile=-%h/.config/cellwarp/host.env
+ExecStart=%h/.local/bin/cellwarp-host --data-dir %h/.config/cellwarp $CELLWARP_HOST_ARGS
+# SIGINT lets the host end the session (stop the game) and flush traces.
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

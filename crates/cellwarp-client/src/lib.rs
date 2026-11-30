@@ -50,4 +50,10 @@ pub enum ClientError {
 
     #[error("protocol version mismatch: host={host}, client={client}")]
     ProtocolVersionMismatch { host: u8, client: u8 },
+
+    #[error("pairing failed: {0}")]
+    Pairing(String),
+
+    #[error("this device is not paired with the host: {0}")]
+    NotPaired(String),
 }

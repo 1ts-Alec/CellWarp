@@ -4,13 +4,14 @@
 pub mod config;
 pub mod endpoint;
 pub mod identity;
+pub mod pairing;
 pub mod tls;
 
 use thiserror::Error;
 
 pub use config::{
     build_endpoint_config, build_quinn_client_config, build_quinn_server_config,
-    build_transport_config, effective_max_video_payload, UnblockedCellularController,
+    build_quinn_server_config_with_trust, build_transport_config, effective_max_video_payload, UnblockedCellularController,
     UnblockedCellularControllerFactory, CELLULAR_DATAGRAM_SEND_BUFFER_BYTES,
     CELLULAR_MAX_UDP_PAYLOAD, CELLULAR_UNBLOCKED_WINDOW,
 };
@@ -19,7 +20,8 @@ pub use endpoint::{
     HostEndpoint,
 };
 pub use identity::{CertFingerprint, DeviceIdentity};
-pub use tls::ALPN_CELLWARP;
+pub use pairing::{ClientPairing, HostPairing, PairingError};
+pub use tls::{ClientTrust, ALPN_CELLWARP};
 
 /// Errors produced by CellWarp's QUIC / mTLS transport layer.
 #[derive(Debug, Error)]

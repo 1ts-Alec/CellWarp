@@ -17,6 +17,26 @@ extern "C" {
 #define CW_VIDEO_FLAG_FEC_PARITY    (1u << 1)
 #define CW_VIDEO_FLAG_END_OF_FRAME  (1u << 2)
 #define CW_VIDEO_FLAG_IDR           (1u << 3)
+/* Protocol v2: recovery P-frame referencing a client-confirmed anchor. */
+#define CW_VIDEO_FLAG_RECOVERY      (1u << 4)
+
+/* App lifecycle states (CwAppStatus.state). */
+#define CW_APP_IDLE    0
+#define CW_APP_RUNNING 1
+#define CW_APP_EXITED  2
+#define CW_APP_FAILED  3
+
+/* CwSessionEvent.kind */
+#define CW_EVENT_APP_STATUS         1
+#define CW_EVENT_STREAM_ADAPTATION  2
+#define CW_EVENT_SESSION_ENDED      3
+#define CW_EVENT_CONNECTION_CLOSED  4
+
+/* QUIC application close codes (CwSessionEvent.close_code). Do not
+ * auto-reconnect after SUPERSEDED or SESSION_ENDED. */
+#define CW_CLOSE_NOT_PAIRED    0x4E50u
+#define CW_CLOSE_SUPERSEDED    0x5355u
+#define CW_CLOSE_SESSION_ENDED 0x5345u
 
 typedef enum CwStatus {
     CW_STATUS_OK = 0,
@@ -27,7 +47,10 @@ typedef enum CwStatus {
     CW_STATUS_TRANSPORT_ERROR = 5,
     CW_STATUS_CLIENT_ERROR = 6,
     CW_STATUS_NO_DATA = 7,
-    CW_STATUS_PANIC = 8
+    CW_STATUS_PANIC = 8,
+    CW_STATUS_NOT_PAIRED = 9,
+    CW_STATUS_PAIRING_FAILED = 10,
+    CW_STATUS_REFUSED = 11
 } CwStatus;
 
 typedef struct CwInputState {
@@ -67,6 +90,10 @@ typedef struct CwEncodedFrame {
     uint32_t client_recv_ts_us;
     uint16_t fec_recovered_slices;
     uint8_t flags;
+    /* Reference chain intact. Do NOT decode frames where this is false; keep
+     * showing the last clean frame until a CW_VIDEO_FLAG_RECOVERY / IDR frame
+     * arrives (decoders may otherwise evict the host's recovery anchor). */
+    bool chain_clean;
     uint8_t *data_ptr;
     size_t data_len;
 } CwEncodedFrame;
@@ -105,6 +132,49 @@ typedef struct CwNegotiatedSession {
     CwVideoConfig video;
     CwWarpConfig warp;
 } CwNegotiatedSession;
+
+typedef struct CwAppStatus {
+    char *app_id;      /* "" when no app */
+    uint8_t state;     /* CW_APP_* */
+    uint32_t pid;
+    int32_t exit_code;
+    char *message;     /* detail for CW_APP_FAILED */
+} CwAppStatus;
+
+typedef struct CwSessionInfo {
+    bool resumed;
+    bool can_launch_apps;
+    uint32_t linger_secs; /* 0 = ends on disconnect, UINT32_MAX = until ended */
+    CwAppStatus app;
+} CwSessionInfo;
+
+typedef struct CwAppEntry {
+    char *id;
+    char *name;
+    uint64_t cover_etag; /* 0 = no cover; cache covers by (id, cover_etag) */
+} CwAppEntry;
+
+/* Cover image formats (CwAppCover.format). */
+#define CW_IMAGE_NONE 0
+#define CW_IMAGE_JPEG 1
+#define CW_IMAGE_PNG  2
+#define CW_IMAGE_WEBP 3
+
+typedef struct CwAppCover {
+    uint8_t format;      /* CW_IMAGE_*; NONE with data_len 0 = no cover */
+    uint64_t cover_etag;
+    uint8_t *data_ptr;   /* encoded image bytes; free with cw_app_cover_free */
+    size_t data_len;
+} CwAppCover;
+
+typedef struct CwSessionEvent {
+    uint8_t kind;               /* CW_EVENT_* */
+    CwAppStatus app;            /* CW_EVENT_APP_STATUS */
+    uint16_t target_fps;        /* CW_EVENT_STREAM_ADAPTATION */
+    uint32_t target_bitrate_kbps;
+    uint16_t fec_ratio_permille;
+    uint32_t close_code;        /* CW_EVENT_CONNECTION_CLOSED */
+} CwSessionEvent;
 
 typedef struct CwClientCore CwClientCore;
 typedef struct CwSession CwSession;
@@ -149,6 +219,16 @@ CwStatus cw_core_push_video_slice(
 void cw_encoded_frame_free(CwEncodedFrame *frame);
 
 CwStatus cw_core_notify_decode_error(CwClientCore *core);
+
+/* Per-frame feedback (0x03) for every successfully decoded frame; carries the
+ * REF_CLEAN flag that enables cheap recovery frames. Only metadata is read. */
+CwStatus cw_core_build_frame_feedback(
+    CwClientCore *core,
+    const CwEncodedFrame *frame,
+    uint32_t client_decode_ts_us,
+    uint8_t *out_buf,
+    size_t out_cap,
+    size_t *out_len);
 
 CwStatus cw_core_build_network_feedback(
     CwClientCore *core,
@@ -198,6 +278,76 @@ CwStatus cw_session_recv_datagram(
 CwStatus cw_session_rebind_socket(CwSession *session);
 
 void cw_session_disconnect(CwSession *session);
+
+/* ---- Protocol v2: pairing, persistent sessions, apps ---- */
+
+/* Random 6-digit PIN to display; free with cw_string_free. */
+char *cw_pair_generate_pin(void);
+
+/* Pair with a host (user enters `pin` via `cellwarp-host pair`). On success
+ * *out_host_fingerprint (free with cw_string_free) should be persisted and
+ * used as expected_host_fingerprint. Video/warp config fields are ignored. */
+CwStatus cw_session_pair(
+    const CwSessionConfig *config,
+    const char *pin,
+    uint32_t timeout_ms,
+    char **out_host_fingerprint);
+
+void cw_app_status_free(CwAppStatus *status);
+
+CwStatus cw_session_query(
+    CwSession *session,
+    uint32_t timeout_ms,
+    CwSessionInfo *out_info);
+
+CwStatus cw_session_list_apps(
+    CwSession *session,
+    uint32_t timeout_ms,
+    CwAppEntry **out_apps,
+    size_t *out_count);
+
+void cw_app_list_free(CwAppEntry *apps, size_t count);
+
+/* Portrait cover (~230 KB JPEG): fetch while browsing, not mid-stream. */
+CwStatus cw_session_get_app_cover(
+    CwSession *session,
+    const char *app_id,
+    uint32_t timeout_ms,
+    CwAppCover *out_cover);
+
+void cw_app_cover_free(CwAppCover *cover);
+
+CwStatus cw_session_launch_app(
+    CwSession *session,
+    const char *app_id,
+    uint32_t timeout_ms,
+    CwAppStatus *out_status);
+
+CwStatus cw_session_stop_app(
+    CwSession *session,
+    uint32_t timeout_ms,
+    CwAppStatus *out_status);
+
+/* End the host session (stops the game). Plain cw_session_disconnect keeps
+ * the game running on the host for a later resume. */
+CwStatus cw_session_end(CwSession *session, uint32_t timeout_ms);
+
+CwStatus cw_session_offer_virtual_output(
+    CwSession *session,
+    uint16_t width,
+    uint16_t height,
+    uint32_t refresh_mhz,
+    uint8_t overscan_percent,
+    uint32_t timeout_ms,
+    uint16_t *out_width,
+    uint16_t *out_height,
+    uint32_t *out_refresh_mhz);
+
+/* Next host notification within timeout_ms, or CW_STATUS_NO_DATA. */
+CwStatus cw_session_poll_event(
+    CwSession *session,
+    uint32_t timeout_ms,
+    CwSessionEvent *out_event);
 
 #ifdef __cplusplus
 }

@@ -3,11 +3,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cellwarp_protocol::control::{AudioStreamConfig, ControlMessage};
+use cellwarp_protocol::control::{
+    AppEntry, AppStatus, AudioStreamConfig, ControlMessage, ImageFormat, SessionInfo,
+};
 use cellwarp_protocol::input::{InputDeduplicatorStats, InputState};
 use cellwarp_protocol::video::{VideoStreamConfig, WarpStreamConfig};
-use cellwarp_protocol::wire::{DownlinkVideoSliceHeader, PROTOCOL_VERSION};
-use cellwarp_transport::ControlChannel;
+use cellwarp_protocol::wire::{
+    DownlinkVideoSliceHeader, MIN_COMPATIBLE_PROTOCOL_VERSION, PROTOCOL_VERSION,
+};
+use cellwarp_transport::pairing::ClientPairing;
+use cellwarp_transport::{CertFingerprint, ControlChannel};
 use tokio::sync::watch;
 
 use crate::ring_buffer::{InputRingBuffer, DEFAULT_RING_CAPACITY};
@@ -94,7 +99,9 @@ impl ClientSession {
                 max_datagram_payload,
                 negotiated_input_rate_hz,
             } => {
-                if protocol_version != PROTOCOL_VERSION {
+                // v2 only adds flags/messages, so any host speaking at least the
+                // minimum version interoperates; features are gated on the value.
+                if protocol_version < MIN_COMPATIBLE_PROTOCOL_VERSION {
                     return Err(ClientError::ProtocolVersionMismatch {
                         host: protocol_version,
                         client: PROTOCOL_VERSION,
@@ -106,6 +113,8 @@ impl ClientSession {
                     negotiated_input_rate_hz,
                 })
             }
+            // v2 hosts answer an unpaired certificate with a refusal.
+            ControlMessage::PairResult { reason, .. } => Err(ClientError::NotPaired(reason)),
             _ => Err(ClientError::UnexpectedControlMessage("expected ServerHello")),
         }
     }
@@ -115,12 +124,11 @@ impl ClientSession {
         ctrl: &mut ControlChannel,
     ) -> Result<InputDeduplicatorStats, ClientError> {
         ctrl.send(&ControlMessage::InputStatsRequest).await?;
-        match ctrl.recv().await? {
-            ControlMessage::InputStatsResponse(stats) => Ok(stats),
-            _ => Err(ClientError::UnexpectedControlMessage(
-                "expected InputStatsResponse",
-            )),
-        }
+        recv_reply(ctrl, "expected InputStatsResponse", |m| match m {
+            ControlMessage::InputStatsResponse(stats) => Some(stats),
+            _ => None,
+        })
+        .await
     }
 
     /// Negotiate Phase 4 client reprojection, overscan border, and HUD masking parameters.
@@ -129,10 +137,11 @@ impl ClientSession {
         offer: WarpStreamConfig,
     ) -> Result<WarpStreamConfig, ClientError> {
         ctrl.send(&ControlMessage::WarpOffer(offer)).await?;
-        match ctrl.recv().await? {
-            ControlMessage::WarpAccept(accepted) => Ok(accepted),
-            _ => Err(ClientError::UnexpectedControlMessage("expected WarpAccept")),
-        }
+        recv_reply(ctrl, "expected WarpAccept", |m| match m {
+            ControlMessage::WarpAccept(accepted) => Some(accepted),
+            _ => None,
+        })
+        .await
     }
 
     /// Negotiate video encoding parameters with the streaming host.
@@ -141,10 +150,11 @@ impl ClientSession {
         offer: VideoStreamConfig,
     ) -> Result<VideoStreamConfig, ClientError> {
         ctrl.send(&ControlMessage::VideoOffer(offer)).await?;
-        match ctrl.recv().await? {
-            ControlMessage::VideoAccept(accepted) => Ok(accepted),
-            _ => Err(ClientError::UnexpectedControlMessage("expected VideoAccept")),
-        }
+        recv_reply(ctrl, "expected VideoAccept", |m| match m {
+            ControlMessage::VideoAccept(accepted) => Some(accepted),
+            _ => None,
+        })
+        .await
     }
 
     /// Negotiate stereo Opus audio parameters with the streaming host.
@@ -153,9 +163,172 @@ impl ClientSession {
         offer: AudioStreamConfig,
     ) -> Result<AudioStreamConfig, ClientError> {
         ctrl.send(&ControlMessage::AudioOffer(offer)).await?;
+        recv_reply(ctrl, "expected AudioAccept", |m| match m {
+            ControlMessage::AudioAccept(accepted) => Some(accepted),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Ask the host to size its headless virtual output to the client panel
+    /// (nominal size + refresh). Returns the applied `(width, height,
+    /// refresh_mhz)` of the (overscanned) output; `(0, 0, 0)` when the host has
+    /// no headless display.
+    pub async fn negotiate_virtual_output(
+        ctrl: &mut ControlChannel,
+        mode: cellwarp_protocol::control::VirtualOutputMode,
+    ) -> Result<(u16, u16, u32), ClientError> {
+        ctrl.send(&ControlMessage::VirtualOutputOffer(mode)).await?;
+        recv_reply(ctrl, "expected VirtualOutputAccept", |m| match m {
+            ControlMessage::VirtualOutputAccept {
+                width,
+                height,
+                refresh_mhz,
+            } => Some((width, height, refresh_mhz)),
+            _ => None,
+        })
+        .await
+    }
+
+    /// v2: query whether this connection resumed a running session and which
+    /// app is running.
+    pub async fn query_session(ctrl: &mut ControlChannel) -> Result<SessionInfo, ClientError> {
+        ctrl.send(&ControlMessage::SessionQuery).await?;
+        recv_reply(ctrl, "expected SessionInfo", |m| match m {
+            ControlMessage::SessionInfo(info) => Some(info),
+            _ => None,
+        })
+        .await
+    }
+
+    /// v2: fetch the host's app catalog.
+    pub async fn list_apps(ctrl: &mut ControlChannel) -> Result<Vec<AppEntry>, ClientError> {
+        ctrl.send(&ControlMessage::ListApps).await?;
+        recv_reply(ctrl, "expected AppList", |m| match m {
+            ControlMessage::AppList(apps) => Some(apps),
+            _ => None,
+        })
+        .await
+    }
+
+    /// v2: fetch an app's cover image. Returns `None` when the app has no
+    /// cover, otherwise `(format, cover_etag, bytes)`. Fetch while browsing
+    /// (the image shares the link with the stream).
+    pub async fn fetch_app_cover(
+        ctrl: &mut ControlChannel,
+        app_id: &str,
+    ) -> Result<Option<(ImageFormat, u64, Vec<u8>)>, ClientError> {
+        ctrl.send(&ControlMessage::GetAppCover {
+            app_id: app_id.to_string(),
+        })
+        .await?;
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            let msg = ctrl.recv().await?;
+            match msg {
+                ControlMessage::AppCoverChunk {
+                    app_id: id,
+                    cover_etag,
+                    format,
+                    total_len,
+                    offset,
+                    data,
+                } if id == app_id => {
+                    if total_len == 0 || format == ImageFormat::None {
+                        return Ok(None);
+                    }
+                    if offset as usize != buf.len() || total_len as usize > 16 * 1024 * 1024 {
+                        return Err(ClientError::UnexpectedControlMessage("cover chunk out of order"));
+                    }
+                    if buf.is_empty() {
+                        buf.reserve(total_len as usize);
+                    }
+                    buf.extend_from_slice(&data);
+                    if buf.len() >= total_len as usize {
+                        buf.truncate(total_len as usize);
+                        return Ok(Some((format, cover_etag, buf)));
+                    }
+                }
+                m if m.is_async_notification() => continue,
+                _ => return Err(ClientError::UnexpectedControlMessage("expected AppCoverChunk")),
+            }
+        }
+    }
+
+    /// v2: launch catalog app `app_id`. Check the returned status' `state`.
+    pub async fn launch_app(ctrl: &mut ControlChannel, app_id: &str) -> Result<AppStatus, ClientError> {
+        ctrl.send(&ControlMessage::LaunchApp {
+            app_id: app_id.to_string(),
+        })
+        .await?;
+        recv_app_status_reply(ctrl).await
+    }
+
+    /// v2: stop the running app (the session stays up).
+    pub async fn stop_app(ctrl: &mut ControlChannel) -> Result<AppStatus, ClientError> {
+        ctrl.send(&ControlMessage::StopApp).await?;
+        recv_app_status_reply(ctrl).await
+    }
+
+    /// v2: end the host session now (stops the app). The host closes the
+    /// connection afterwards with `CLOSE_SESSION_ENDED`.
+    pub async fn end_session(ctrl: &mut ControlChannel) -> Result<(), ClientError> {
+        ctrl.send(&ControlMessage::EndSession).await?;
+        loop {
+            match ctrl.recv().await? {
+                ControlMessage::SessionEnded => return Ok(()),
+                m if m.is_async_notification() => continue,
+                _ => return Err(ClientError::UnexpectedControlMessage("expected SessionEnded")),
+            }
+        }
+    }
+
+    /// v2: pair with a host using `pin` (generated with
+    /// [`cellwarp_transport::pairing::generate_pin`] and shown to the user, who
+    /// types it on the host). Must be the first exchange on a fresh connection.
+    /// `client_fp` is this device's certificate fingerprint and `host_fp` the
+    /// host fingerprint observed on the connection; on success the caller
+    /// should persist `host_fp` and connect with it pinned from then on.
+    ///
+    /// Waits for the host user, so callers should apply their own timeout
+    /// (the host drops pending requests after 2 minutes).
+    pub async fn pair(
+        ctrl: &mut ControlChannel,
+        client_name: &str,
+        pin: &str,
+        client_fp: CertFingerprint,
+        host_fp: CertFingerprint,
+    ) -> Result<(), ClientError> {
+        let (pairing, msg) = ClientPairing::start(pin, client_fp, host_fp)
+            .map_err(|e| ClientError::Pairing(e.to_string()))?;
+        ctrl.send(&ControlMessage::PairRequest {
+            client_name: client_name.to_string(),
+            spake_msg: msg,
+        })
+        .await?;
         match ctrl.recv().await? {
-            ControlMessage::AudioAccept(accepted) => Ok(accepted),
-            _ => Err(ClientError::UnexpectedControlMessage("expected AudioAccept")),
+            ControlMessage::PairChallenge { spake_msg, confirm } => {
+                match pairing.finish(&spake_msg, &confirm) {
+                    Ok(client_confirm) => {
+                        ctrl.send(&ControlMessage::PairConfirm {
+                            confirm: client_confirm,
+                        })
+                        .await?;
+                    }
+                    Err(e) => {
+                        // Tell the host so it can surface "wrong PIN" immediately.
+                        let _ = ctrl.send(&ControlMessage::PairConfirm { confirm: [0; 32] }).await;
+                        return Err(ClientError::Pairing(e.to_string()));
+                    }
+                }
+            }
+            ControlMessage::PairResult { reason, .. } => return Err(ClientError::Pairing(reason)),
+            _ => return Err(ClientError::UnexpectedControlMessage("expected PairChallenge")),
+        }
+        match ctrl.recv().await? {
+            ControlMessage::PairResult { accepted: true, .. } => Ok(()),
+            ControlMessage::PairResult { reason, .. } => Err(ClientError::Pairing(reason)),
+            _ => Err(ClientError::UnexpectedControlMessage("expected PairResult")),
         }
     }
 
@@ -185,6 +358,37 @@ impl ClientSession {
             .build_datagram_bytes(client_time_us, sample.state);
         conn.send_datagram(bytes)?;
         Ok(Some(seq_id))
+    }
+}
+
+/// Wait for the reply `pick` accepts, skipping host notifications that can
+/// arrive at any time (`StreamAdaptation`, unsolicited `AppStatus`, ...).
+async fn recv_reply<T>(
+    ctrl: &mut ControlChannel,
+    what: &'static str,
+    pick: impl Fn(ControlMessage) -> Option<T>,
+) -> Result<T, ClientError> {
+    loop {
+        let msg = ctrl.recv().await?;
+        let is_note = msg.is_async_notification();
+        match pick(msg) {
+            Some(v) => return Ok(v),
+            None if is_note => continue,
+            None => return Err(ClientError::UnexpectedControlMessage(what)),
+        }
+    }
+}
+
+/// `AppStatus` is both a reply and an async notification; the reply is the
+/// first one received after the request (an exit notification racing the
+/// request carries the same information).
+async fn recv_app_status_reply(ctrl: &mut ControlChannel) -> Result<AppStatus, ClientError> {
+    loop {
+        match ctrl.recv().await? {
+            ControlMessage::AppStatus(st) => return Ok(st),
+            m if m.is_async_notification() => continue,
+            _ => return Err(ClientError::UnexpectedControlMessage("expected AppStatus")),
+        }
     }
 }
 

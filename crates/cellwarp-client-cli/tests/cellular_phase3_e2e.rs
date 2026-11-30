@@ -275,7 +275,8 @@ async fn phase3_pacer_and_fec_recover_under_cellular_loss_with_opus_audio() {
                         slice_tx_times.entry(hdr.frame_id.get()).or_default().push(tx_ts);
 
                         let now_us = start.elapsed().as_micros() as u32;
-                        if let Some(encoded) = reassembler.push_slice(hdr, payload, now_us) {
+                        // v2 client contract: never decode a frame with a broken chain.
+                        if let Some(encoded) = reassembler.push_slice(hdr, payload, now_us).filter(|f| f.chain_clean) {
                             match v_dec.decode(&encoded, now_us) {
                                 Ok(Some(decoded)) => {
                                     decoded_frames += 1;
@@ -461,7 +462,11 @@ async fn phase3_scream_throttles_owd_and_steps_fps_without_bufferbloat_stall() {
                 let Ok((hdr, payload)) = DownlinkVideoSliceHeader::split_from_wire_bytes(&bytes) else {
                     continue;
                 };
-                if let Some(encoded) = reassembler.push_slice(hdr, payload, start.elapsed().as_micros() as u32) {
+                // v2 client contract: never decode a frame with a broken chain.
+                if let Some(encoded) = reassembler
+                    .push_slice(hdr, payload, start.elapsed().as_micros() as u32)
+                    .filter(|f| f.chain_clean)
+                {
                     match v_dec.decode(&encoded, start.elapsed().as_micros() as u32) {
                         Ok(Some(decoded)) => {
                             decoded_frames += 1;
