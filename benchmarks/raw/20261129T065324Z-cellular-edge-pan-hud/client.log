@@ -1,0 +1,42 @@
+Client certificate fingerprint: edd2e751c9bb0874a19f82204bebc97ab5ce376f2800aed6b18755235a0bf122
+[2m2026-11-29T06:53:25.845475Z[0m [32m INFO[0m [2mcellwarp_client_cli::decode[0m[2m:[0m initialized VAAPI hardware video decoder [3mdevice[0m[2m=[0m/dev/dri/renderD128 [3mcodec[0m[2m=[0mHevc
+[2m2026-11-29T06:53:25.988514Z[0m [32m INFO[0m [2mcellwarp_client_cli::gamepad[0m[2m:[0m no Linux evdev gamepad found; running with idle controller input
+[2m2026-11-29T06:53:27.024212Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m negotiated Phase 4 warp parameters [3maccepted_warp[0m[2m=[0mWarpStreamConfig { enabled: true, overscan_pct: 0, fov_deg: 90, hud_mask_enabled: true, hud_grid_w: 128, hud_grid_h: 72, nominal_width: 1280, nominal_height: 720 }
+[2m2026-11-29T06:53:27.271503Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m negotiated video stream [3maccepted[0m[2m=[0mVideoStreamConfig { codec: Hevc, pixel_format: Nv12, width: 1280, height: 720, fps: 60, bitrate_kbps: 4000, intra_refresh_frames: 45, roi_preset: DefaultGameplay }
+[2m2026-11-29T06:53:28.359332Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3622 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T06:53:28.527189Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2705 [3mfec_pct[0m[2m=[0m30.0%
+[2m2026-11-29T06:53:28.544762Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2401 [3mfec_pct[0m[2m=[0m30.0%
+[2m2026-11-29T06:53:28.716898Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2131 [3mfec_pct[0m[2m=[0m30.0%
+[2m2026-11-29T06:53:29.023975Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1567 [3mfec_pct[0m[2m=[0m30.0%
+[2m2026-11-29T06:53:29.100299Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1227 [3mfec_pct[0m[2m=[0m30.0%
+[2m2026-11-29T06:53:29.401810Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m900 [3mfec_pct[0m[2m=[0m30.0%
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:39.194373Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m40 [3mtarget_bitrate_kbps[0m[2m=[0m900 [3mfec_pct[0m[2m=[0m17.5%
+[2m2026-11-29T06:53:39.194403Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m30 [3mtarget_bitrate_kbps[0m[2m=[0m900 [3mfec_pct[0m[2m=[0m14.0%
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x559f658d9a80] PPS id out of range: 0
+[hevc @ 0x559f658d9a80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:47.272340Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m client video duration reached [3mduration_secs[0m[2m=[0m20
+Video Telemetry Summary: decoded_frames=0, dropped_frames=630, fec_recovered_slices=14, avg_fps=0.00, avg_decode_ms=0.00, qdelay_ms=4779.41, loss_permille=674, hw_vaapi=true, audio_frames=0, audio_fec=0, audio_plc=0, audio_silence=0, warp_updates=2401, warp_locked=false, gain=(0.000,0.000), hud_tiles=570, input_unrecoverable_gaps=0, trace_written=0, trace_dropped=0

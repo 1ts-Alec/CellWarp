@@ -1,0 +1,9 @@
+[package]
+name = "cellwarp-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zerocopy = { workspace = true }
+thiserror = { workspace = true }

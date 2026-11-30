@@ -1,0 +1,55 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_src;
+layout(set = 0, binding = 1, rg8) uniform writeonly image2D u_thumb;
+
+layout(push_constant) uniform ThumbPush {
+    vec2 crop_uv_min;
+    vec2 crop_uv_max;
+    float is_y_only;
+    float _pad;
+} pc;
+
+float read_luma(vec2 uv) {
+    vec4 s = texture(u_src, uv);
+    if (pc.is_y_only > 0.5) {
+        return s.r;
+    }
+    return dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 out_sz = imageSize(u_thumb);
+    if (dst.x >= out_sz.x || dst.y >= out_sz.y) {
+        return;
+    }
+
+    ivec2 src_sz = textureSize(u_src, 0);
+    vec2 px = vec2(1.5) / max(vec2(src_sz), vec2(1.0));
+    vec2 cell_span = (pc.crop_uv_max - pc.crop_uv_min) / vec2(out_sz);
+    vec2 cell_base = pc.crop_uv_min + (vec2(dst) + vec2(0.5)) * cell_span;
+
+    // 2x2 sub-cell average luma + peak native-pixel contrast gradient for thin HUD edges/subtitles.
+    float sum_luma = 0.0;
+    float max_edge = 0.0;
+    for (int sy = -1; sy <= 1; sy += 2) {
+        for (int sx = -1; sx <= 1; sx += 2) {
+            vec2 uv = clamp(cell_base + vec2(float(sx), float(sy)) * (cell_span * 0.25), vec2(0.0), vec2(1.0));
+            float lc = read_luma(uv);
+            float lx0 = read_luma(max(uv - vec2(px.x, 0.0), vec2(0.0)));
+            float lx1 = read_luma(min(uv + vec2(px.x, 0.0), vec2(1.0)));
+            float ly0 = read_luma(max(uv - vec2(0.0, px.y), vec2(0.0)));
+            float ly1 = read_luma(min(uv + vec2(0.0, px.y), vec2(1.0)));
+            float edge = max(abs(lx1 - lx0), abs(ly1 - ly0));
+            sum_luma += lc;
+            max_edge = max(max_edge, edge);
+        }
+    }
+
+    float avg_luma = clamp(sum_luma * 0.25, 0.0, 1.0);
+    float norm_edge = clamp(max_edge * 1.4, 0.0, 1.0);
+    imageStore(u_thumb, dst, vec4(avg_luma, norm_edge, 0.0, 1.0));
+}

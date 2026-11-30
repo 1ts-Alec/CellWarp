@@ -1,0 +1,15 @@
+{
+  "profile": "cellular-typical",
+  "content": "pan-hud",
+  "created_utc": "20261129T082338Z",
+  "metrics_p95_us": {
+    "capture_to_socket_us": 11840,
+    "client_decode_us": 5728,
+    "compositor_render_us": 131,
+    "encode_us": 11584,
+    "host_frame_us": 33024,
+    "host_to_present_us": 125440,
+    "mailbox_wait_us": 9,
+    "owd_qdelay_us": 45312
+  }
+}

@@ -1,0 +1,97 @@
+#version 450
+
+// 25x25 candidate shifts testing dx, dy in [-12, +12] on a 256x144 thumbnail.
+layout(local_size_x = 25, local_size_y = 25) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_prev_thumb;
+layout(set = 0, binding = 1) uniform sampler2D u_curr_thumb;
+
+layout(std430, set = 0, binding = 2) writeonly buffer FlowOut {
+    vec4 cells[9];
+};
+
+shared float s_sad[625];
+
+void main() {
+    uint cell_idx = gl_WorkGroupID.x;
+    if (cell_idx >= 9u) {
+        return;
+    }
+
+    int gx = int(cell_idx % 3u);
+    int gy = int(cell_idx / 3u);
+    ivec2 sz = textureSize(u_prev_thumb, 0);
+    ivec2 center = ivec2(((gx + 1) * sz.x) / 4, ((gy + 1) * sz.y) / 4);
+
+    int dx = int(gl_LocalInvocationID.x) - 12;
+    int dy = int(gl_LocalInvocationID.y) - 12;
+
+    float sad = 0.0;
+    float mean_ref = 0.0;
+    float energy_ref = 0.0;
+    // 16x16 block sampled at stride 2 (64 taps) cleanly captures patch motion without LDS pressure.
+    for (int py = -7; py <= 7; py += 2) {
+        for (int px = -7; px <= 7; px += 2) {
+            ivec2 p_coord = clamp(center + ivec2(px, py), ivec2(0), sz - ivec2(1));
+            ivec2 c_coord = clamp(center + ivec2(px + dx, py + dy), ivec2(0), sz - ivec2(1));
+            float pr = texelFetch(u_prev_thumb, p_coord, 0).r;
+            float cr = texelFetch(u_curr_thumb, c_coord, 0).r;
+            sad += abs(pr - cr);
+            mean_ref += pr;
+            energy_ref += pr * pr;
+        }
+    }
+    mean_ref /= 64.0;
+    float var_ref = max(0.0, (energy_ref / 64.0) - mean_ref * mean_ref);
+
+    // Slight quadratic preference toward (0,0) avoids drift in completely flat regions.
+    float reg_sad = (sad / 64.0) + 1e-4 * float(dx * dx + dy * dy);
+    uint local_id = gl_LocalInvocationID.y * 25u + gl_LocalInvocationID.x;
+    s_sad[local_id] = reg_sad;
+
+    barrier();
+
+    if (local_id == 0u) {
+        if (var_ref < 0.0004) {
+            cells[cell_idx] = vec4(0.0, 0.0, 1.0, 0.0);
+            return;
+        }
+
+        int best_x = 12;
+        int best_y = 12;
+        float best_val = 1e9;
+        for (int y = 0; y < 25; ++y) {
+            for (int x = 0; x < 25; ++x) {
+                float v = s_sad[y * 25 + x];
+                if (v < best_val) {
+                    best_val = v;
+                    best_x = x;
+                    best_y = y;
+                }
+            }
+        }
+
+        float sub_x = float(best_x - 12);
+        float sub_y = float(best_y - 12);
+        if (best_x > 0 && best_x < 24) {
+            float l = s_sad[best_y * 25 + (best_x - 1)];
+            float r = s_sad[best_y * 25 + (best_x + 1)];
+            float denom = 2.0 * (l - 2.0 * best_val + r);
+            if (denom > 1e-5) {
+                sub_x += clamp((l - r) / denom, -0.5, 0.5);
+            }
+        }
+        if (best_y > 0 && best_y < 24) {
+            float u = s_sad[(best_y - 1) * 25 + best_x];
+            float d = s_sad[(best_y + 1) * 25 + best_x];
+            float denom = 2.0 * (u - 2.0 * best_val + d);
+            if (denom > 1e-5) {
+                sub_y += clamp((u - d) / denom, -0.5, 0.5);
+            }
+        }
+
+        float zero_val = s_sad[12 * 25 + 12];
+        float conf = clamp((zero_val - best_val) / max(zero_val, 0.01) + (1.0 - best_val * 4.0) * 0.5, 0.0, 1.0);
+        cells[cell_idx] = vec4(sub_x / float(sz.x), sub_y / float(sz.y), best_val, conf);
+    }
+}

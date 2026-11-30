@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cellwarp-protocol",
+    "crates/cellwarp-transport",
+    "crates/cellwarp-telemetry",
+    "crates/cellwarp-bench",
+    "crates/cellwarp-client",
+    "crates/cellwarp-ffi",
+    "crates/cellwarp-host",
+    "crates/cellwarp-client-cli",
+    "crates/cellwarp-session",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["CellWarp Contributors"]
+
+[workspace.dependencies]
+cellwarp-protocol = { path = "crates/cellwarp-protocol" }
+cellwarp-transport = { path = "crates/cellwarp-transport" }
+cellwarp-telemetry = { path = "crates/cellwarp-telemetry" }
+cellwarp-client = { path = "crates/cellwarp-client" }
+cellwarp-session = { path = "crates/cellwarp-session" }
+
+zerocopy = { version = "0.8", features = ["derive"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+rustls-pki-types = "1"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+pem = "3"
+sha2 = "0.10"
+bytes = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "signal"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+evdev = "0.13"
+libc = "0.2"
+pipewire = { version = "0.10", features = ["v0_3_45"] }
+libspa = { version = "0.10", features = ["v0_3_33"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+pkg-config = "0.3"
+bindgen = "0.73"
+ash = "0.38"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+raw-window-handle = "0.6"
+cpal = { version = "0.18", default-features = false }

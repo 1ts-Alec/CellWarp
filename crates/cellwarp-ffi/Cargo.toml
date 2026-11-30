@@ -1,0 +1,18 @@
+[package]
+name = "cellwarp-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Panic-safe C ABI and Swift/Metal bindings for PrismPlay iOS and cross-platform CellWarp clients"
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+cellwarp-client = { workspace = true }
+cellwarp-protocol = { workspace = true }
+cellwarp-transport = { workspace = true }
+bytes = { workspace = true }
+quinn = { workspace = true }
+tokio = { workspace = true }
+zerocopy = { workspace = true }

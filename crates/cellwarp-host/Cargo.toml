@@ -1,0 +1,34 @@
+[package]
+name = "cellwarp-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cellwarp-protocol = { workspace = true }
+cellwarp-transport = { workspace = true }
+cellwarp-session = { workspace = true }
+cellwarp-telemetry = { workspace = true }
+quinn = { workspace = true }
+bytes = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { workspace = true }
+evdev = { workspace = true }
+libc = { workspace = true }
+pipewire = { workspace = true }
+libspa = { workspace = true }
+zbus = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+pkg-config = { workspace = true }
+bindgen = { workspace = true }
+
+[dev-dependencies]
+cellwarp-client = { workspace = true }

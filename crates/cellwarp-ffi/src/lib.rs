@@ -1,0 +1,1434 @@
+//! Panic-safe C ABI and Swift/Metal integration layer for CellWarp clients
+//! (targeting PrismPlay iOS on `aarch64-apple-ios` as well as desktop wrappers).
+//!
+//! Splits responsibilities into two explicit layers matching Swift's threading model:
+//! - [`CwClientCore`]: lock-free / synchronous state machine (`InputRingBuffer`,
+//!   `InputTransmitter`, `FrameReassembler`, `ClientWarpController`) driven directly
+//!   from high-rate controller callbacks (`GCController`), decoder callbacks
+//!   (`VTDecompressionSession`), and the 120 Hz Metal display-link render pass.
+//! - [`CwSession`]: managed QUIC/mTLS transport runtime (`ClientEndpoint`, RFC 9221
+//!   datagrams, TOFU fingerprint verification, and `NWPathMonitor` socket rebinding).
+
+use std::collections::HashSet;
+use std::ffi::{c_char, CStr, CString};
+use std::net::SocketAddr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::str::FromStr;
+use std::time::Duration;
+
+use bytes::Bytes;
+use cellwarp_client::ring_buffer::DEFAULT_RING_CAPACITY;
+use cellwarp_client::{
+    ClientError, ClientSession, ClientSessionConfig, ClientWarpController, FrameReassembler,
+    InputRingBuffer, InputTransmitter, WarpRenderParams,
+};
+use cellwarp_protocol::input::InputState;
+use cellwarp_protocol::video::{PixelFormat, RoiPreset, VideoCodec, VideoStreamConfig, WarpStreamConfig};
+use cellwarp_protocol::wire::{
+    DownlinkHudMaskHeader, DownlinkVideoSliceHeader, DownlinkWarpTelemetryDatagram,
+    UplinkInputDatagram, UplinkNetworkFeedbackDatagram,
+};
+use cellwarp_transport::{
+    CertFingerprint, ClientEndpoint, ControlChannel, DeviceIdentity, TransportError,
+};
+
+/// Status code returned by every falling CellWarp FFI call.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CwStatus {
+    Ok = 0,
+    NullPointer = 1,
+    InvalidUtf8 = 2,
+    BufferTooSmall = 3,
+    ProtocolError = 4,
+    TransportError = 5,
+    ClientError = 6,
+    NoData = 7,
+    Panic = 8,
+}
+
+/// 16-bit full-range controller snapshot matching `cellwarp_protocol::input::InputState`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CwInputState {
+    pub buttons: u16,
+    pub lt: u8,
+    pub rt: u8,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+}
+
+impl From<CwInputState> for InputState {
+    #[inline]
+    fn from(s: CwInputState) -> Self {
+        Self {
+            buttons: s.buttons,
+            lt: s.lt,
+            rt: s.rt,
+            lx: s.lx,
+            ly: s.ly,
+            rx: s.rx,
+            ry: s.ry,
+        }
+    }
+}
+
+/// Negotiated video codec and stream parameters exchanged during `VideoOffer` / `VideoAccept`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CwVideoConfig {
+    /// `1` = HEVC, `2` = AV1, `3` = H.264.
+    pub codec: u8,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u16,
+    pub bitrate_kbps: u32,
+    /// Populated on output from `ServerHello.max_datagram_payload` (ignored in offers).
+    pub max_datagram_payload: u16,
+}
+
+impl CwVideoConfig {
+    fn to_protocol(self) -> Result<VideoStreamConfig, CwStatus> {
+        let codec = VideoCodec::try_from(self.codec).map_err(|_| CwStatus::ProtocolError)?;
+        Ok(VideoStreamConfig {
+            codec,
+            pixel_format: PixelFormat::Nv12,
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+            bitrate_kbps: self.bitrate_kbps,
+            intra_refresh_frames: 45,
+            roi_preset: RoiPreset::DefaultGameplay,
+        })
+    }
+
+    fn from_protocol(cfg: VideoStreamConfig, max_datagram_payload: u16) -> Self {
+        Self {
+            codec: cfg.codec as u8,
+            width: cfg.width,
+            height: cfg.height,
+            fps: cfg.fps,
+            bitrate_kbps: cfg.bitrate_kbps,
+            max_datagram_payload,
+        }
+    }
+}
+
+/// Negotiated Phase 4 client reprojection, overscan border, and HUD mask parameters.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CwWarpConfig {
+    pub enabled: bool,
+    pub overscan_percent: u8,
+    pub hud_mask_enabled: bool,
+    pub fov_deg: u8,
+    pub nominal_width: u16,
+    pub nominal_height: u16,
+    pub hud_grid_w: u8,
+    pub hud_grid_h: u8,
+}
+
+impl From<CwWarpConfig> for WarpStreamConfig {
+    fn from(w: CwWarpConfig) -> Self {
+        Self {
+            enabled: w.enabled,
+            overscan_pct: w.overscan_percent,
+            fov_deg: u16::from(w.fov_deg),
+            hud_mask_enabled: w.hud_mask_enabled,
+            hud_grid_w: w.hud_grid_w.max(1),
+            hud_grid_h: w.hud_grid_h.max(1),
+            nominal_width: w.nominal_width,
+            nominal_height: w.nominal_height,
+        }
+    }
+}
+
+impl From<WarpStreamConfig> for CwWarpConfig {
+    fn from(w: WarpStreamConfig) -> Self {
+        Self {
+            enabled: w.enabled,
+            overscan_percent: w.overscan_pct,
+            hud_mask_enabled: w.hud_mask_enabled,
+            fov_deg: w.fov_deg.min(u16::from(u8::MAX)) as u8,
+            nominal_width: w.nominal_width,
+            nominal_height: w.nominal_height,
+            hud_grid_w: w.hud_grid_w,
+            hud_grid_h: w.hud_grid_h,
+        }
+    }
+}
+
+/// Complete reassembled compressed video access unit ready for `VTDecompressionSession`.
+///
+/// Call [`cw_encoded_frame_free`] once the payload bytes have been copied or queued.
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwEncodedFrame {
+    pub frame_id: u32,
+    pub ack_input_seq: u32,
+    pub host_encode_ts_us: u32,
+    pub client_recv_ts_us: u32,
+    pub fec_recovered_slices: u16,
+    pub flags: u8,
+    pub data_ptr: *mut u8,
+    pub data_len: usize,
+}
+
+/// Decoded `R8_UNORM` HUD occlusion grid ready for upload into a Metal `MTLPixelFormatR8Unorm` texture.
+///
+/// Call [`cw_hud_mask_free`] once uploaded.
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwHudMask {
+    pub grid_w: u8,
+    pub grid_h: u8,
+    pub texels_ptr: *mut u8,
+    pub texels_len: usize,
+}
+
+/// 120 Hz perspective reprojection uniform payload aligned cleanly for Metal vertex/fragment buffers.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct CwWarpRenderParams {
+    pub inv_homography_cols: [[f32; 4]; 3],
+    pub uv_shift: [f32; 2],
+    pub overscan_min_uv: [f32; 2],
+    pub overscan_max_uv: [f32; 2],
+    pub hud_mask_enabled: f32,
+}
+
+impl From<WarpRenderParams> for CwWarpRenderParams {
+    fn from(p: WarpRenderParams) -> Self {
+        Self {
+            inv_homography_cols: p.inv_homography_cols,
+            uv_shift: p.uv_shift,
+            overscan_min_uv: p.overscan_min_uv,
+            overscan_max_uv: p.overscan_max_uv,
+            hud_mask_enabled: p.hud_mask_enabled,
+        }
+    }
+}
+
+/// Connection configuration passed to [`cw_session_connect`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CwSessionConfig {
+    pub host_addr: *const c_char,
+    pub server_name: *const c_char,
+    pub client_name: *const c_char,
+    pub client_cert_pem: *const c_char,
+    pub client_key_pem: *const c_char,
+    /// Optional 64-char hex or colon-separated SHA-256 fingerprint (`NULL` or `""` = TOFU / trust any).
+    pub expected_host_fingerprint: *const c_char,
+    pub uplink_rate_hz: u16,
+    pub video: CwVideoConfig,
+    pub warp: CwWarpConfig,
+}
+
+/// Server-negotiated session parameters returned by [`cw_session_connect`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CwNegotiatedSession {
+    pub protocol_version: u8,
+    pub max_datagram_payload: u16,
+    pub negotiated_input_rate_hz: u16,
+    pub video: CwVideoConfig,
+    pub warp: CwWarpConfig,
+}
+
+/// Synchronous, allocation-light client core state driven by Swift input/video/Metal loops.
+pub struct CwClientCore {
+    ring: InputRingBuffer,
+    transmitter: InputTransmitter,
+    reassembler: FrameReassembler,
+    warp: ClientWarpController,
+}
+
+/// Managed QUIC/mTLS transport session with dedicated multi-thread Tokio reactor.
+pub struct CwSession {
+    runtime: tokio::runtime::Runtime,
+    endpoint: ClientEndpoint,
+    conn: quinn::Connection,
+    _control: ControlChannel,
+    is_ipv6: bool,
+}
+
+fn guard_ffi<F>(f: F) -> CwStatus
+where
+    F: FnOnce() -> Result<(), CwStatus> + std::panic::UnwindSafe,
+{
+    match catch_unwind(f) {
+        Ok(Ok(())) => CwStatus::Ok,
+        Ok(Err(status)) => status,
+        Err(_) => CwStatus::Panic,
+    }
+}
+
+unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, CwStatus> {
+    if ptr.is_null() {
+        return Err(CwStatus::NullPointer);
+    }
+    CStr::from_ptr(ptr)
+        .to_str()
+        .map_err(|_| CwStatus::InvalidUtf8)
+}
+
+unsafe fn optional_cstr_to_str<'a>(ptr: *const c_char) -> Result<Option<&'a str>, CwStatus> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    let s = CStr::from_ptr(ptr)
+        .to_str()
+        .map_err(|_| CwStatus::InvalidUtf8)?;
+    if s.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(s))
+    }
+}
+
+unsafe fn slice_from_raw<'a>(data: *const u8, len: usize) -> Result<&'a [u8], CwStatus> {
+    if data.is_null() {
+        return Err(CwStatus::NullPointer);
+    }
+    Ok(std::slice::from_raw_parts(data, len))
+}
+
+unsafe fn copy_to_out_buf(
+    src: &[u8],
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> Result<(), CwStatus> {
+    if out_buf.is_null() || out_len.is_null() {
+        return Err(CwStatus::NullPointer);
+    }
+    *out_len = src.len();
+    if out_cap < src.len() {
+        return Err(CwStatus::BufferTooSmall);
+    }
+    std::ptr::copy_nonoverlapping(src.as_ptr(), out_buf, src.len());
+    Ok(())
+}
+
+fn box_slice_into_raw(data: Vec<u8>) -> (*mut u8, usize) {
+    let mut boxed = data.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = boxed.as_mut_ptr();
+    std::mem::forget(boxed);
+    (ptr, len)
+}
+
+unsafe fn free_boxed_slice(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() {
+        let raw_slice = std::ptr::slice_from_raw_parts_mut(ptr, len);
+        drop(Box::from_raw(raw_slice));
+    }
+}
+
+fn map_client_error(err: &ClientError) -> CwStatus {
+    match err {
+        ClientError::Protocol(_) | ClientError::ProtocolVersionMismatch { .. } => {
+            CwStatus::ProtocolError
+        }
+        ClientError::Transport(_) | ClientError::Datagram(_) => CwStatus::TransportError,
+        ClientError::UnexpectedControlMessage(_) => CwStatus::ClientError,
+    }
+}
+
+fn map_transport_error(err: &TransportError) -> CwStatus {
+    match err {
+        TransportError::Protocol(_) => CwStatus::ProtocolError,
+        _ => CwStatus::TransportError,
+    }
+}
+
+/// Generate a fresh Ed25519 self-signed mTLS device identity (PEM cert, PKCS#8 key, SHA-256 fingerprint).
+///
+/// Free each returned string with [`cw_string_free`].
+///
+/// # Safety
+/// All pointer arguments must be non-null and valid for writes (`out_*`). `common_name` must be a
+/// valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn cw_identity_generate(
+    common_name: *const c_char,
+    out_cert_pem: *mut *mut c_char,
+    out_key_pem: *mut *mut c_char,
+    out_fingerprint: *mut *mut c_char,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if out_cert_pem.is_null() || out_key_pem.is_null() || out_fingerprint.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let name = cstr_to_str(common_name)?;
+        let identity =
+            DeviceIdentity::generate_ed25519(name).map_err(|e| map_transport_error(&e))?;
+
+        let cert_c = CString::new(identity.cert_pem).map_err(|_| CwStatus::InvalidUtf8)?;
+        let key_c = CString::new(identity.key_pem).map_err(|_| CwStatus::InvalidUtf8)?;
+        let fp_c =
+            CString::new(identity.fingerprint.to_string()).map_err(|_| CwStatus::InvalidUtf8)?;
+
+        *out_cert_pem = cert_c.into_raw();
+        *out_key_pem = key_c.into_raw();
+        *out_fingerprint = fp_c.into_raw();
+        Ok(())
+    }))
+}
+
+/// Free a NUL-terminated string allocated by [`cw_identity_generate`].
+///
+/// # Safety
+/// `ptr` must either be null or a pointer previously returned by [`cw_identity_generate`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_string_free(ptr: *mut c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !ptr.is_null() {
+            drop(CString::from_raw(ptr));
+        }
+    }));
+}
+
+/// Allocate a new [`CwClientCore`] (`ring_capacity == 0` uses [`DEFAULT_RING_CAPACITY`]).
+#[no_mangle]
+pub extern "C" fn cw_core_new(ring_capacity: usize) -> *mut CwClientCore {
+    catch_unwind(|| {
+        let cap = if ring_capacity == 0 {
+            DEFAULT_RING_CAPACITY
+        } else {
+            ring_capacity
+        };
+        let core = CwClientCore {
+            ring: InputRingBuffer::new(cap),
+            transmitter: InputTransmitter::new(),
+            reassembler: FrameReassembler::default(),
+            warp: ClientWarpController::new(),
+        };
+        Box::into_raw(Box::new(core))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Destroy a [`CwClientCore`] previously returned by [`cw_core_new`].
+///
+/// # Safety
+/// `core` must either be null or a unique pointer returned by [`cw_core_new`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_free(core: *mut CwClientCore) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !core.is_null() {
+            drop(Box::from_raw(core));
+        }
+    }));
+}
+
+/// Apply negotiated warp and video stream parameters to `ClientWarpController`.
+///
+/// # Safety
+/// `core`, `warp`, and `video` must be valid non-null pointers for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_configure_warp(
+    core: *mut CwClientCore,
+    warp: *const CwWarpConfig,
+    video: *const CwVideoConfig,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || warp.is_null() || video.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let core = &mut *core;
+        let warp_cfg = WarpStreamConfig::from(*warp);
+        let video_cfg = (*video).to_protocol()?;
+        core.warp.configure(&warp_cfg, &video_cfg);
+        Ok(())
+    }))
+}
+
+/// Push a high-rate local controller snapshot into [`InputRingBuffer`].
+///
+/// # Safety
+/// `core` and `state` must be valid non-null pointers. `out_sample_idx` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_push_input(
+    core: *mut CwClientCore,
+    timestamp_us: u32,
+    state: *const CwInputState,
+    out_sample_idx: *mut u64,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || state.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let core = &mut *core;
+        let idx = core.ring.push_local(timestamp_us, InputState::from(*state));
+        if !out_sample_idx.is_null() {
+            *out_sample_idx = idx;
+        }
+        Ok(())
+    }))
+}
+
+/// Stamp the latest ring sample with the next uplink `seq_id` and serialize a 58-byte `UplinkInputDatagram`.
+///
+/// Returns [`CwStatus::NoData`] if no local input sample has been pushed yet.
+///
+/// # Safety
+/// `core`, `out_buf`, and `out_len` must be valid non-null pointers, and `out_buf` must be writable
+/// for at least `out_cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_build_uplink_input(
+    core: *mut CwClientCore,
+    client_time_us: u32,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || out_buf.is_null() || out_len.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_len = UplinkInputDatagram::SIZE;
+        if out_cap < UplinkInputDatagram::SIZE {
+            return Err(CwStatus::BufferTooSmall);
+        }
+
+        let core = &mut *core;
+        let seq_id = core.transmitter.next_seq_id();
+        let Some(sample) = core.ring.stamp_uplink_seq(seq_id) else {
+            *out_len = 0;
+            return Err(CwStatus::NoData);
+        };
+
+        let datagram = core.transmitter.build_datagram(client_time_us, sample.state);
+        copy_to_out_buf(datagram.as_wire_bytes(), out_buf, out_cap, out_len)
+    }))
+}
+
+/// Feed a downlink video slice datagram (`0x02`) into [`FrameReassembler`] + SCReAM [`cellwarp_protocol::scream::OwdDelayTracker`].
+///
+/// Returns [`CwStatus::NoData`] until a full access unit (directly or via RS/XOR FEC) is ready.
+///
+/// # Safety
+/// `core`, `data`, and `out_frame` must be valid non-null pointers; `data` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_push_video_slice(
+    core: *mut CwClientCore,
+    data: *const u8,
+    len: usize,
+    recv_ts_us: u32,
+    out_frame: *mut CwEncodedFrame,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || out_frame.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let wire = slice_from_raw(data, len)?;
+        let (hdr, payload) = DownlinkVideoSliceHeader::split_from_wire_bytes(wire)
+            .map_err(|_| CwStatus::ProtocolError)?;
+
+        let core = &mut *core;
+        let Some(frame) = core.reassembler.push_slice(hdr, payload, recv_ts_us) else {
+            return Err(CwStatus::NoData);
+        };
+        let (data_ptr, data_len) = box_slice_into_raw(frame.data);
+        *out_frame = CwEncodedFrame {
+            frame_id: frame.frame_id,
+            ack_input_seq: frame.ack_input_seq,
+            host_encode_ts_us: frame.host_encode_ts_us,
+            client_recv_ts_us: frame.client_recv_ts_us,
+            fec_recovered_slices: frame.fec_recovered_slices,
+            flags: frame.flags,
+            data_ptr,
+            data_len,
+        };
+        Ok(())
+    }))
+}
+
+/// Release the heap buffer owned by [`CwEncodedFrame`] returned from [`cw_core_push_video_slice`].
+///
+/// # Safety
+/// `frame` must either be null or point to a valid [`CwEncodedFrame`] populated by [`cw_core_push_video_slice`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_encoded_frame_free(frame: *mut CwEncodedFrame) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !frame.is_null() {
+            let f = &mut *frame;
+            free_boxed_slice(f.data_ptr, f.data_len);
+            f.data_ptr = std::ptr::null_mut();
+            f.data_len = 0;
+        }
+    }));
+}
+
+/// Notify the client core that `VTDecompressionSession` hit a missing/corrupted reference frame.
+///
+/// # Safety
+/// `core` must be a valid non-null pointer returned by [`cw_core_new`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_notify_decode_error(core: *mut CwClientCore) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        (*core).reassembler.note_decode_error();
+        Ok(())
+    }))
+}
+
+/// Serialize a 28-byte SCReAM OWD-gradient, loss, and IDR recovery [`UplinkNetworkFeedbackDatagram`].
+///
+/// # Safety
+/// `core`, `out_buf`, and `out_len` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_build_network_feedback(
+    core: *mut CwClientCore,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || out_buf.is_null() || out_len.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_len = UplinkNetworkFeedbackDatagram::SIZE;
+        if out_cap < UplinkNetworkFeedbackDatagram::SIZE {
+            return Err(CwStatus::BufferTooSmall);
+        }
+        let fb = (*core).reassembler.build_network_feedback();
+        copy_to_out_buf(fb.as_wire_bytes(), out_buf, out_cap, out_len)
+    }))
+}
+
+/// Parse and apply a downlink optical-flow camera-gain warp telemetry datagram (`0x07`).
+///
+/// # Safety
+/// `core` and `data` must be valid non-null pointers; `data` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_push_warp_telemetry(
+    core: *mut CwClientCore,
+    data: *const u8,
+    len: usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let wire = slice_from_raw(data, len)?;
+        let dgram = DownlinkWarpTelemetryDatagram::from_wire_bytes(wire)
+            .map_err(|_| CwStatus::ProtocolError)?;
+        (*core).warp.on_warp_telemetry(dgram);
+        Ok(())
+    }))
+}
+
+/// Parse and decode a compressed HUD static-pixel mask datagram (`0x05`).
+///
+/// # Safety
+/// `core` and `data` must be valid non-null pointers; `data` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_push_hud_mask(
+    core: *mut CwClientCore,
+    data: *const u8,
+    len: usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let wire = slice_from_raw(data, len)?;
+        let (hdr, payload) = DownlinkHudMaskHeader::split_from_wire_bytes(wire)
+            .map_err(|_| CwStatus::ProtocolError)?;
+        (*core)
+            .warp
+            .on_hud_mask_datagram(hdr, payload)
+            .map_err(|e| map_client_error(&e))
+    }))
+}
+
+/// Fetch the pending `R8_UNORM` HUD mask grid if updated since the last upload.
+///
+/// Returns [`CwStatus::NoData`] if clean. Call [`cw_hud_mask_free`] once uploaded to Metal.
+///
+/// # Safety
+/// `core` and `out_mask` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_take_dirty_hud_mask(
+    core: *mut CwClientCore,
+    out_mask: *mut CwHudMask,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || out_mask.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let Some((grid_w, grid_h, texels)) = (*core).warp.take_dirty_hud_mask() else {
+            return Err(CwStatus::NoData);
+        };
+        let (texels_ptr, texels_len) = box_slice_into_raw(texels);
+        *out_mask = CwHudMask {
+            grid_w,
+            grid_h,
+            texels_ptr,
+            texels_len,
+        };
+        Ok(())
+    }))
+}
+
+/// Release the heap buffer owned by [`CwHudMask`] returned from [`cw_core_take_dirty_hud_mask`].
+///
+/// # Safety
+/// `mask` must either be null or point to a valid [`CwHudMask`] populated by [`cw_core_take_dirty_hud_mask`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_hud_mask_free(mask: *mut CwHudMask) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !mask.is_null() {
+            let m = &mut *mask;
+            free_boxed_slice(m.texels_ptr, m.texels_len);
+            m.texels_ptr = std::ptr::null_mut();
+            m.texels_len = 0;
+        }
+    }));
+}
+
+/// Integrate unacknowledged local right-stick samples and compute the 120 Hz Metal perspective homography.
+///
+/// # Safety
+/// `core` and `out_params` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_core_compute_reprojection(
+    core: *mut CwClientCore,
+    ack_input_seq: u32,
+    render_now_us: u32,
+    out_params: *mut CwWarpRenderParams,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if core.is_null() || out_params.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let core = &mut *core;
+        let params = core
+            .warp
+            .compute_reprojection(&core.ring, ack_input_seq, render_now_us);
+        *out_params = CwWarpRenderParams::from(params);
+        Ok(())
+    }))
+}
+
+/// Establish a pinned mTLS QUIC connection and run the initial `ClientHello` / `VideoOffer` / `WarpOffer` handshake.
+///
+/// Free the returned handle with [`cw_session_disconnect`].
+///
+/// # Safety
+/// `config`, `out_negotiated`, and `out_session` must be valid non-null pointers, and every non-null string
+/// pointer in [`CwSessionConfig`] must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_connect(
+    config: *const CwSessionConfig,
+    out_negotiated: *mut CwNegotiatedSession,
+    out_session: *mut *mut CwSession,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if config.is_null() || out_negotiated.is_null() || out_session.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        *out_session = std::ptr::null_mut();
+
+        let cfg = &*config;
+        let host_addr_str = cstr_to_str(cfg.host_addr)?;
+        let server_name = cstr_to_str(cfg.server_name)?;
+        let client_name = cstr_to_str(cfg.client_name)?;
+        let cert_pem = cstr_to_str(cfg.client_cert_pem)?;
+        let key_pem = cstr_to_str(cfg.client_key_pem)?;
+        let expected_fp = optional_cstr_to_str(cfg.expected_host_fingerprint)?;
+
+        let host_addr: SocketAddr = host_addr_str
+            .parse()
+            .map_err(|_| CwStatus::TransportError)?;
+        let identity =
+            DeviceIdentity::from_pem(cert_pem, key_pem).map_err(|e| map_transport_error(&e))?;
+
+        let (trusted_hosts, dev_trust_any) = match expected_fp {
+            Some(fp_str) => {
+                let fp = CertFingerprint::from_str(fp_str).map_err(|e| map_transport_error(&e))?;
+                let mut set = HashSet::new();
+                set.insert(fp);
+                (set, false)
+            }
+            None => (HashSet::new(), true),
+        };
+
+        let video_offer = cfg.video.to_protocol()?;
+        let warp_offer = WarpStreamConfig::from(cfg.warp);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|_| CwStatus::TransportError)?;
+
+        let is_ipv6 = host_addr.is_ipv6();
+        let bind_addr: SocketAddr = if is_ipv6 {
+            "[::]:0".parse().expect("valid IPv6 unspecified socket")
+        } else {
+            "0.0.0.0:0".parse().expect("valid IPv4 unspecified socket")
+        };
+
+        let (endpoint, quic_conn, control, hello, accepted_video, accepted_warp) = runtime
+            .block_on(async {
+                let endpoint = ClientEndpoint::bind(bind_addr, &identity, trusted_hosts, dev_trust_any)
+                    .map_err(|e| map_transport_error(&e))?;
+                let conn = endpoint
+                    .connect(host_addr, server_name)
+                    .await
+                    .map_err(|e| map_transport_error(&e))?;
+                let (quic_conn, mut ctrl) = conn.split();
+                let session_driver = ClientSession::new(ClientSessionConfig {
+                    client_name: client_name.to_string(),
+                    uplink_rate_hz: cfg.uplink_rate_hz.max(1),
+                    ..Default::default()
+                });
+                let hello = session_driver
+                    .handshake(&mut ctrl)
+                    .await
+                    .map_err(|e| map_client_error(&e))?;
+                let accepted_video = ClientSession::negotiate_video(&mut ctrl, video_offer)
+                    .await
+                    .map_err(|e| map_client_error(&e))?;
+                let accepted_warp = ClientSession::negotiate_warp(&mut ctrl, warp_offer)
+                    .await
+                    .map_err(|e| map_client_error(&e))?;
+                Ok::<_, CwStatus>((
+                    endpoint,
+                    quic_conn,
+                    ctrl,
+                    hello,
+                    accepted_video,
+                    accepted_warp,
+                ))
+            })?;
+
+        *out_negotiated = CwNegotiatedSession {
+            protocol_version: hello.protocol_version,
+            max_datagram_payload: hello.max_datagram_payload,
+            negotiated_input_rate_hz: hello.negotiated_input_rate_hz,
+            video: CwVideoConfig::from_protocol(accepted_video, hello.max_datagram_payload),
+            warp: CwWarpConfig::from(accepted_warp),
+        };
+        let session = Box::new(CwSession {
+            runtime,
+            endpoint,
+            conn: quic_conn,
+            _control: control,
+            is_ipv6,
+        });
+        *out_session = Box::into_raw(session);
+        Ok(())
+    }))
+}
+
+/// Send an unreliable QUIC datagram (input, HID, or SCReAM feedback) on the active session.
+///
+/// # Safety
+/// `session` and `data` must be valid non-null pointers; `data` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_send_datagram(
+    session: *mut CwSession,
+    data: *const u8,
+    len: usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let payload = slice_from_raw(data, len)?;
+        let session = &*session;
+        let _guard = session.runtime.enter();
+        session
+            .conn
+            .send_datagram(Bytes::copy_from_slice(payload))
+            .map_err(|_| CwStatus::TransportError)
+    }))
+}
+
+/// Receive the next unreliable QUIC datagram with up to `timeout_ms` wait (`0` polls immediately).
+///
+/// Returns [`CwStatus::NoData`] on timeout, or [`CwStatus::BufferTooSmall`] (writing the required byte
+/// count to `*out_len`) if `out_cap` is smaller than the received datagram.
+///
+/// # Safety
+/// `session`, `out_buf`, and `out_len` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_recv_datagram(
+    session: *mut CwSession,
+    timeout_ms: u32,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || out_buf.is_null() || out_len.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let session = &*session;
+        let pkt = session.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                res = session.conn.read_datagram() => res.map_err(|_| CwStatus::TransportError),
+                _ = tokio::time::sleep(Duration::from_millis(u64::from(timeout_ms))) => Err(CwStatus::NoData),
+            }
+        })?;
+        copy_to_out_buf(&pkt, out_buf, out_cap, out_len)
+    }))
+}
+
+/// Rebind the client UDP socket to a fresh ephemeral port for seamless Wi-Fi / 5G QUIC Connection Migration.
+///
+/// # Safety
+/// `session` must be a valid non-null pointer returned by [`cw_session_connect`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_rebind_socket(session: *mut CwSession) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let session = &*session;
+        let bind_addr: SocketAddr = if session.is_ipv6 {
+            "[::]:0".parse().expect("valid IPv6 unspecified socket")
+        } else {
+            "0.0.0.0:0".parse().expect("valid IPv4 unspecified socket")
+        };
+        let _guard = session.runtime.enter();
+        session
+            .endpoint
+            .migrate_to_new_socket(bind_addr)
+            .map(|_| ())
+            .map_err(|e| map_transport_error(&e))
+    }))
+}
+
+/// Gracefully close the QUIC connection, shut down the Tokio runtime, and free `session`.
+///
+/// # Safety
+/// `session` must either be null or a unique pointer returned by [`cw_session_connect`].
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_disconnect(session: *mut CwSession) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !session.is_null() {
+            let session = Box::from_raw(session);
+            session.runtime.block_on(async {
+                session.conn.close(0u32.into(), b"client disconnect");
+                // Allow Quinn's endpoint driver to transmit CONNECTION_CLOSE before closing the socket.
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                session.endpoint.close();
+            });
+            drop(session);
+        }
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::mpsc;
+
+    use cellwarp_protocol::control::ControlMessage;
+    use cellwarp_protocol::fec::encode_frame_fec;
+    use cellwarp_protocol::hud_mask::encode_hud_mask;
+    use cellwarp_protocol::input::buttons;
+    use cellwarp_protocol::wire::{
+        DatagramType, HUD_MASK_FLAG_ENABLED, HUD_MASK_FLAG_RAW_BITPACK, VIDEO_FLAG_FEC_PARITY,
+        VIDEO_FLAG_IDR, WARP_FLAG_LOCKED, WARP_FLAG_PANNING,
+    };
+    use cellwarp_transport::HostEndpoint;
+
+    use super::*;
+
+    #[test]
+    fn ffi_identity_generate_roundtrip() {
+        let cname = CString::new("prismplay-ios").unwrap();
+        let mut cert_ptr = std::ptr::null_mut();
+        let mut key_ptr = std::ptr::null_mut();
+        let mut fp_ptr = std::ptr::null_mut();
+
+        let status = unsafe {
+            cw_identity_generate(cname.as_ptr(), &mut cert_ptr, &mut key_ptr, &mut fp_ptr)
+        };
+        assert_eq!(status, CwStatus::Ok);
+        assert!(!cert_ptr.is_null());
+        assert!(!key_ptr.is_null());
+        assert!(!fp_ptr.is_null());
+
+        let cert = unsafe { CStr::from_ptr(cert_ptr) }.to_str().unwrap();
+        let key = unsafe { CStr::from_ptr(key_ptr) }.to_str().unwrap();
+        let fp = unsafe { CStr::from_ptr(fp_ptr) }.to_str().unwrap();
+        assert!(cert.contains("BEGIN CERTIFICATE"));
+        assert!(key.contains("BEGIN PRIVATE KEY"));
+        assert_eq!(fp.len(), 64);
+
+        let reparsed = DeviceIdentity::from_pem(cert, key).unwrap();
+        assert_eq!(reparsed.fingerprint.to_string(), fp);
+
+        unsafe {
+            cw_string_free(cert_ptr);
+            cw_string_free(key_ptr);
+            cw_string_free(fp_ptr);
+            cw_string_free(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn ffi_null_pointer_safety() {
+        let dummy_name = CString::new("client").unwrap();
+        let mut dummy_ptr = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut buf = [0u8; 64];
+
+        unsafe {
+            assert_eq!(
+                cw_identity_generate(
+                    std::ptr::null(),
+                    &mut dummy_ptr,
+                    &mut dummy_ptr,
+                    &mut dummy_ptr
+                ),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_identity_generate(dummy_name.as_ptr(), std::ptr::null_mut(), &mut dummy_ptr, &mut dummy_ptr),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_core_push_input(
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null_mut()
+                ),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_core_build_uplink_input(
+                    std::ptr::null_mut(),
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut out_len
+                ),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_core_push_video_slice(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    std::ptr::null_mut()
+                ),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_session_connect(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_session_send_datagram(std::ptr::null_mut(), std::ptr::null(), 0),
+                CwStatus::NullPointer
+            );
+            assert_eq!(
+                cw_session_recv_datagram(
+                    std::ptr::null_mut(),
+                    0,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut out_len
+                ),
+                CwStatus::NullPointer
+            );
+            assert_eq!(cw_session_rebind_socket(std::ptr::null_mut()), CwStatus::NullPointer);
+
+            cw_core_free(std::ptr::null_mut());
+            cw_encoded_frame_free(std::ptr::null_mut());
+            cw_hud_mask_free(std::ptr::null_mut());
+            cw_session_disconnect(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn ffi_core_video_fec_and_warp_pipeline() {
+        let core = cw_core_new(128);
+        assert!(!core.is_null());
+
+        let video_cfg = CwVideoConfig {
+            codec: VideoCodec::Hevc as u8,
+            width: 1488,
+            height: 848,
+            fps: 60,
+            bitrate_kbps: 2500,
+            max_datagram_payload: 1180,
+        };
+        let warp_cfg = CwWarpConfig {
+            enabled: true,
+            overscan_percent: 8,
+            hud_mask_enabled: true,
+            fov_deg: 90,
+            nominal_width: 1280,
+            nominal_height: 720,
+            hud_grid_w: 8,
+            hud_grid_h: 8,
+        };
+
+        unsafe {
+            assert_eq!(cw_core_configure_warp(core, &warp_cfg, &video_cfg), CwStatus::Ok);
+
+            // Empty core has no uplink input yet.
+            let mut small = [0u8; 8];
+            let mut out_len = 0usize;
+            assert_eq!(
+                cw_core_build_uplink_input(core, 1_000, small.as_mut_ptr(), small.len(), &mut out_len),
+                CwStatus::BufferTooSmall
+            );
+            assert_eq!(out_len, UplinkInputDatagram::SIZE);
+
+            let mut pkt = [0u8; 64];
+            assert_eq!(
+                cw_core_build_uplink_input(core, 1_000, pkt.as_mut_ptr(), pkt.len(), &mut out_len),
+                CwStatus::NoData
+            );
+
+            // Push controller samples at 0 us, 1000 us, 9000 us and stamp uplink seq #1 at sample #1.
+            let mut idx = 0u64;
+            let s1 = CwInputState {
+                buttons: buttons::SOUTH,
+                rx: 16_384,
+                ..Default::default()
+            };
+            assert_eq!(cw_core_push_input(core, 1_000, &s1, &mut idx), CwStatus::Ok);
+            assert_eq!(idx, 0);
+            assert_eq!(
+                cw_core_build_uplink_input(core, 1_000, pkt.as_mut_ptr(), pkt.len(), &mut out_len),
+                CwStatus::Ok
+            );
+            assert_eq!(out_len, UplinkInputDatagram::SIZE);
+            let parsed_in = UplinkInputDatagram::from_wire_bytes(&pkt[..out_len]).unwrap();
+            assert_eq!(parsed_in.seq_id.get(), 1);
+            assert_eq!(parsed_in.current.rx.get(), 16_384);
+
+            // Subsequent local sample captured after seq #1 for right-stick reprojection integration.
+            let s2 = CwInputState {
+                rx: 32_767,
+                ..Default::default()
+            };
+            assert_eq!(cw_core_push_input(core, 5_000, &s2, std::ptr::null_mut()), CwStatus::Ok);
+
+            // Encode a multi-slice IDR frame with 1 RS parity slice, drop data slice #1, and push parity.
+            let frame_bytes = vec![0xABu8; 3_000];
+            let fec = encode_frame_fec(&frame_bytes, 1180, 1).unwrap();
+            assert!(fec.data_slices.len() >= 3);
+            let total_data = fec.data_slices.len() as u16;
+            let total_parity = fec.parity_slices.len() as u16;
+
+            let mut out_frame = std::mem::zeroed::<CwEncodedFrame>();
+            let mut slice_wire = Vec::new();
+            for (slice_idx, slice) in fec.data_slices.iter().enumerate() {
+                if slice_idx == 1 {
+                    continue; // Simulate cellular packet loss.
+                }
+                let hdr = DownlinkVideoSliceHeader::new(
+                    42,
+                    1,
+                    10_000,
+                    slice_idx as u16,
+                    total_data,
+                    total_parity,
+                    VIDEO_FLAG_IDR,
+                );
+                hdr.encode_slice(slice, &mut slice_wire).unwrap();
+                let st = cw_core_push_video_slice(
+                    core,
+                    slice_wire.as_ptr(),
+                    slice_wire.len(),
+                    20_000,
+                    &mut out_frame,
+                );
+                assert_eq!(st, CwStatus::NoData);
+            }
+
+            let parity_hdr = DownlinkVideoSliceHeader::new(
+                42,
+                1,
+                10_000,
+                0,
+                total_data,
+                total_parity,
+                VIDEO_FLAG_IDR | VIDEO_FLAG_FEC_PARITY,
+            );
+            parity_hdr
+                .encode_slice(&fec.parity_slices[0], &mut slice_wire)
+                .unwrap();
+            assert_eq!(
+                cw_core_push_video_slice(
+                    core,
+                    slice_wire.as_ptr(),
+                    slice_wire.len(),
+                    21_000,
+                    &mut out_frame
+                ),
+                CwStatus::Ok
+            );
+            assert_eq!(out_frame.frame_id, 42);
+            assert_eq!(out_frame.fec_recovered_slices, 1);
+            let decoded_bytes = std::slice::from_raw_parts(out_frame.data_ptr, out_frame.data_len);
+            assert_eq!(decoded_bytes, frame_bytes.as_slice());
+            cw_encoded_frame_free(&mut out_frame);
+            assert!(out_frame.data_ptr.is_null());
+
+            // SCReAM feedback generation + decoder error IDR flagging.
+            assert_eq!(cw_core_notify_decode_error(core), CwStatus::Ok);
+            let mut fb_buf = [0u8; 32];
+            assert_eq!(
+                cw_core_build_network_feedback(core, fb_buf.as_mut_ptr(), fb_buf.len(), &mut out_len),
+                CwStatus::Ok
+            );
+            assert_eq!(out_len, UplinkNetworkFeedbackDatagram::SIZE);
+            assert_eq!(fb_buf[0], DatagramType::UplinkNetworkFeedback as u8);
+
+            // Warp telemetry + HUD mask + 120 Hz Metal reprojection matrix.
+            let telem = DownlinkWarpTelemetryDatagram::new(
+                7,
+                0.8,
+                0.0,
+                16_000,
+                0.95,
+                2.0,
+                0.0,
+                WARP_FLAG_LOCKED | WARP_FLAG_PANNING,
+            );
+            assert_eq!(
+                cw_core_push_warp_telemetry(
+                    core,
+                    telem.as_wire_bytes().as_ptr(),
+                    DownlinkWarpTelemetryDatagram::SIZE
+                ),
+                CwStatus::Ok
+            );
+
+            let mut tiles = vec![false; 64];
+            tiles[0] = true;
+            let (hud_payload, is_raw, active_tiles) = encode_hud_mask(8, 8, &tiles).unwrap();
+            let mut hud_flags = HUD_MASK_FLAG_ENABLED;
+            if is_raw {
+                hud_flags |= HUD_MASK_FLAG_RAW_BITPACK;
+            }
+            let hud_hdr = DownlinkHudMaskHeader::new(
+                9,
+                8,
+                8,
+                hud_payload.len() as u16,
+                active_tiles,
+                hud_flags,
+            );
+            let mut hud_wire = Vec::new();
+            hud_hdr.encode_packet(&hud_payload, &mut hud_wire).unwrap();
+            assert_eq!(
+                cw_core_push_hud_mask(core, hud_wire.as_ptr(), hud_wire.len()),
+                CwStatus::Ok
+            );
+
+            let mut mask = std::mem::zeroed::<CwHudMask>();
+            assert_eq!(cw_core_take_dirty_hud_mask(core, &mut mask), CwStatus::Ok);
+            assert_eq!(mask.grid_w, 8);
+            assert_eq!(mask.grid_h, 8);
+            assert_eq!(mask.texels_len, 64);
+            let texels = std::slice::from_raw_parts(mask.texels_ptr, mask.texels_len);
+            assert_eq!(texels[0], 255);
+            cw_hud_mask_free(&mut mask);
+            assert_eq!(cw_core_take_dirty_hud_mask(core, &mut mask), CwStatus::NoData);
+
+            let mut warp_params = CwWarpRenderParams::default();
+            assert_eq!(
+                cw_core_compute_reprojection(core, 1, 17_000, &mut warp_params),
+                CwStatus::Ok
+            );
+            assert!(warp_params.uv_shift[0].abs() > 0.001);
+            assert_eq!(warp_params.hud_mask_enabled, 1.0);
+            assert!(warp_params.overscan_min_uv[0] > 0.05);
+
+            cw_core_free(core);
+        }
+    }
+
+    #[test]
+    fn ffi_session_loopback_connect_and_rebind() {
+        let cname = CString::new("prismplay-ios").unwrap();
+        let mut cert_ptr = std::ptr::null_mut();
+        let mut key_ptr = std::ptr::null_mut();
+        let mut fp_ptr = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(
+                cw_identity_generate(cname.as_ptr(), &mut cert_ptr, &mut key_ptr, &mut fp_ptr),
+                CwStatus::Ok
+            );
+        }
+
+        let client_fp_str = unsafe { CStr::from_ptr(fp_ptr) }.to_str().unwrap().to_owned();
+        let client_fp = CertFingerprint::from_str(&client_fp_str).unwrap();
+
+        let host_id = DeviceIdentity::generate_ed25519("cellwarp-host").unwrap();
+        let host_fp_c = CString::new(host_id.fingerprint.to_string()).unwrap();
+
+        let (addr_tx, addr_rx) = mpsc::channel::<SocketAddr>();
+        let (before_tx, before_rx) = mpsc::channel::<u16>();
+        let (port_tx, port_rx) = mpsc::channel::<(u16, u16)>();
+
+        let host_handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let mut trusted = HashSet::new();
+                trusted.insert(client_fp);
+                let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+                let host = HostEndpoint::bind(bind, &host_id, trusted, false).unwrap();
+                addr_tx.send(host.local_addr()).unwrap();
+
+                let conn = host.accept_connection().await.unwrap().unwrap();
+                let (quic_conn, mut ctrl) = conn.split();
+
+                match ctrl.recv().await.unwrap() {
+                    ControlMessage::ClientHello { input_rate_hz, .. } => {
+                        ctrl.send(&ControlMessage::ServerHello {
+                            protocol_version: cellwarp_protocol::wire::PROTOCOL_VERSION,
+                            max_datagram_payload: 1180,
+                            negotiated_input_rate_hz: input_rate_hz,
+                        })
+                        .await
+                        .unwrap();
+                    }
+                    other => panic!("unexpected msg: {other:?}"),
+                }
+
+                match ctrl.recv().await.unwrap() {
+                    ControlMessage::VideoOffer(v) => {
+                        ctrl.send(&ControlMessage::VideoAccept(v)).await.unwrap();
+                    }
+                    other => panic!("unexpected msg: {other:?}"),
+                }
+
+                match ctrl.recv().await.unwrap() {
+                    ControlMessage::WarpOffer(w) => {
+                        ctrl.send(&ControlMessage::WarpAccept(w)).await.unwrap();
+                    }
+                    other => panic!("unexpected msg: {other:?}"),
+                }
+
+                let first = quic_conn.read_datagram().await.unwrap();
+                assert_eq!(first.as_ref(), b"before-handoff");
+                let port_before = quic_conn.remote_address().port();
+                before_tx.send(port_before).unwrap();
+
+                let second = quic_conn.read_datagram().await.unwrap();
+                assert_eq!(second.as_ref(), b"after-handoff");
+                let port_after = quic_conn.remote_address().port();
+                port_tx.send((port_before, port_after)).unwrap();
+
+                quic_conn
+                    .send_datagram(Bytes::from_static(b"downlink-pong"))
+                    .unwrap();
+
+                // Wait until client closes cleanly so downlink datagram delivery completes.
+                let _ = quic_conn.closed().await;
+                host.close();
+            });
+        });
+
+        let host_addr = addr_rx.recv().unwrap();
+        let host_addr_c = CString::new(host_addr.to_string()).unwrap();
+        let server_name_c = CString::new("cellwarp-host").unwrap();
+
+        let cfg = CwSessionConfig {
+            host_addr: host_addr_c.as_ptr(),
+            server_name: server_name_c.as_ptr(),
+            client_name: cname.as_ptr(),
+            client_cert_pem: cert_ptr,
+            client_key_pem: key_ptr,
+            expected_host_fingerprint: host_fp_c.as_ptr(),
+            uplink_rate_hz: 250,
+            video: CwVideoConfig {
+                codec: VideoCodec::Hevc as u8,
+                width: 1488,
+                height: 848,
+                fps: 60,
+                bitrate_kbps: 2500,
+                max_datagram_payload: 0,
+            },
+            warp: CwWarpConfig {
+                enabled: true,
+                overscan_percent: 8,
+                hud_mask_enabled: true,
+                fov_deg: 90,
+                nominal_width: 1280,
+                nominal_height: 720,
+                hud_grid_w: 16,
+                hud_grid_h: 9,
+            },
+        };
+
+        unsafe {
+            let mut negotiated = std::mem::zeroed::<CwNegotiatedSession>();
+            let mut session = std::ptr::null_mut();
+            assert_eq!(
+                cw_session_connect(&cfg, &mut negotiated, &mut session),
+                CwStatus::Ok
+            );
+            assert!(!session.is_null());
+            assert_eq!(negotiated.protocol_version, 1);
+            assert_eq!(negotiated.max_datagram_payload, 1180);
+            assert_eq!(negotiated.video.max_datagram_payload, 1180);
+            assert_eq!(negotiated.negotiated_input_rate_hz, 250);
+            assert_eq!(negotiated.warp.overscan_percent, 8);
+
+            let before = b"before-handoff";
+            assert_eq!(
+                cw_session_send_datagram(session, before.as_ptr(), before.len()),
+                CwStatus::Ok
+            );
+            let _observed_port_before = before_rx.recv().unwrap();
+
+            assert_eq!(cw_session_rebind_socket(session), CwStatus::Ok);
+            let after = b"after-handoff";
+            assert_eq!(
+                cw_session_send_datagram(session, after.as_ptr(), after.len()),
+                CwStatus::Ok
+            );
+
+            let (port_before, port_after) = port_rx.recv().unwrap();
+            assert_ne!(port_before, port_after);
+
+            let mut rx_buf = [0u8; 64];
+            let mut rx_len = 0usize;
+            assert_eq!(
+                cw_session_recv_datagram(session, 2_000, rx_buf.as_mut_ptr(), rx_buf.len(), &mut rx_len),
+                CwStatus::Ok
+            );
+            assert_eq!(&rx_buf[..rx_len], b"downlink-pong");
+
+            assert_eq!(
+                cw_session_recv_datagram(session, 5, rx_buf.as_mut_ptr(), rx_buf.len(), &mut rx_len),
+                CwStatus::NoData
+            );
+
+            cw_session_disconnect(session);
+            cw_string_free(cert_ptr);
+            cw_string_free(key_ptr);
+            cw_string_free(fp_ptr);
+        }
+
+        host_handle.join().unwrap();
+    }
+}

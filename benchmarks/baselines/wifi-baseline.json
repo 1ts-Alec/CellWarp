@@ -1,0 +1,15 @@
+{
+  "profile": "wifi-baseline",
+  "content": "pan-hud",
+  "created_utc": "20261129T082253Z",
+  "metrics_p95_us": {
+    "capture_to_socket_us": 11072,
+    "client_decode_us": 6048,
+    "compositor_render_us": 115,
+    "encode_us": 10944,
+    "host_frame_us": 14400,
+    "host_to_present_us": 19328,
+    "mailbox_wait_us": 8,
+    "owd_qdelay_us": 52
+  }
+}

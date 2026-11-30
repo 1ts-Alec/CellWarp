@@ -1,0 +1,911 @@
+Client certificate fingerprint: 4405de409779095a34a70d74d5fe1d63cbcf8899aa4f016e7524ae1cdd0ed033
+[2m2026-11-29T06:53:02.473605Z[0m [32m INFO[0m [2mcellwarp_client_cli::decode[0m[2m:[0m initialized VAAPI hardware video decoder [3mdevice[0m[2m=[0m/dev/dri/renderD128 [3mcodec[0m[2m=[0mHevc
+[2m2026-11-29T06:53:02.636514Z[0m [32m INFO[0m [2mcellwarp_client_cli::gamepad[0m[2m:[0m no Linux evdev gamepad found; running with idle controller input
+[2m2026-11-29T06:53:03.253147Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m negotiated Phase 4 warp parameters [3maccepted_warp[0m[2m=[0mWarpStreamConfig { enabled: true, overscan_pct: 0, fov_deg: 90, hud_mask_enabled: true, hud_grid_w: 128, hud_grid_h: 72, nominal_width: 1280, nominal_height: 720 }
+[2m2026-11-29T06:53:03.392430Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m negotiated video stream [3maccepted[0m[2m=[0mVideoStreamConfig { codec: Hevc, pixel_format: Nv12, width: 1280, height: 720, fps: 60, bitrate_kbps: 4000, intra_refresh_frames: 45, roi_preset: DefaultGameplay }
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:03.771923Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3603 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T06:53:03.856259Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2934 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:03.874916Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2604 [3mfec_pct[0m[2m=[0m18.2%
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:04.925213Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2267 [3mfec_pct[0m[2m=[0m17.7%
+[2m2026-11-29T06:53:04.925232Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1859 [3mfec_pct[0m[2m=[0m16.7%
+[2m2026-11-29T06:53:04.925237Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1587 [3mfec_pct[0m[2m=[0m21.1%
+[2m2026-11-29T06:53:04.925241Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1172 [3mfec_pct[0m[2m=[0m19.2%
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:05.550990Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m900 [3mfec_pct[0m[2m=[0m17.8%
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:07.223914Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m40 [3mtarget_bitrate_kbps[0m[2m=[0m900 [3mfec_pct[0m[2m=[0m11.7%
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:09.242842Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m30 [3mtarget_bitrate_kbps[0m[2m=[0m900 [3mfec_pct[0m[2m=[0m12.6%
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[hevc @ 0x55c2c467da00] PPS id out of range: 0
+[hevc @ 0x55c2c467da00] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T06:53:23.393628Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m client video duration reached [3mduration_secs[0m[2m=[0m20
+Video Telemetry Summary: decoded_frames=0, dropped_frames=288, fec_recovered_slices=440, avg_fps=0.00, avg_decode_ms=0.00, qdelay_ms=121.53, loss_permille=347, hw_vaapi=true, audio_frames=0, audio_fec=0, audio_plc=0, audio_silence=0, warp_updates=2401, warp_locked=false, gain=(0.000,0.000), hud_tiles=715, input_unrecoverable_gaps=0, trace_written=0, trace_dropped=0

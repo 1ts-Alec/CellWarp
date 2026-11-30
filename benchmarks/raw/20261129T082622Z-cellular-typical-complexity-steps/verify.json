@@ -1,0 +1,10 @@
+{
+  "profile": "cellular-typical",
+  "expected_rtt_ms": 120.0,
+  "measured_rtt_ms": 129.614,
+  "expected_loss_pct": 2.0,
+  "measured_loss_pct": 5.0,
+  "bandwidth_cap_kbps": 2500,
+  "ok": true,
+  "details": "verified: qdisc tbf 1: root refcnt 17 rate 2500Kbit burst 3Kb lat 120ms ;qdisc netem 10: parent 1:1 limit 1000 delay 60ms  10ms loss 2% seed 11992557776117135072; | qdisc netem 801d: root refcnt 17 limit 1000 delay 60ms  10ms 25% seed 11052546219583482438;"
+}

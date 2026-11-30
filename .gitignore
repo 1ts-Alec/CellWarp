@@ -1,0 +1,11 @@
+# Rust
+/target
+debug/
+release/
+
+# Cargo/crates.io artifacts (keep Cargo.toml/Cargo.lock tracked)
+**/*.rlib
+**/*.rmeta
+
+# TLS private keys
+*.key.pem

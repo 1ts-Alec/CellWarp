@@ -1,0 +1,78 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_prev_thumb;
+layout(set = 0, binding = 1) uniform sampler2D u_curr_thumb;
+
+layout(std430, set = 0, binding = 2) buffer HudAccum {
+    uint scores[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer HudOut {
+    uint active_mask[];
+};
+
+layout(push_constant) uniform HudPush {
+    vec2 med_flow_uv;
+    uint grid_w;
+    uint grid_h;
+    float is_panning;
+    uint reset_accum;
+} pc;
+
+void main() {
+    uint gx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    if (gx >= pc.grid_w || gy >= pc.grid_h) {
+        return;
+    }
+
+    uint idx = gy * pc.grid_w + gx;
+    if (pc.reset_accum != 0u) {
+        scores[idx] = 0u;
+        active_mask[idx] = 0u;
+        return;
+    }
+
+    ivec2 sz = textureSize(u_curr_thumb, 0);
+    int base_x = int((gx * uint(sz.x)) / pc.grid_w);
+    int base_y = int((gy * uint(sz.y)) / pc.grid_h);
+
+    float min_edge = 1.0;
+    float max_edge = 0.0;
+    float sum_diff_static = 0.0;
+    float sum_diff_comp = 0.0;
+    for (int oy = 0; oy < 2; ++oy) {
+        for (int ox = 0; ox < 2; ++ox) {
+            ivec2 c = clamp(ivec2(base_x + ox, base_y + oy), ivec2(0), sz - ivec2(1));
+            vec2 cur = texelFetch(u_curr_thumb, c, 0).rg;
+            vec2 prv = texelFetch(u_prev_thumb, c, 0).rg;
+            vec2 uv_comp = clamp((vec2(c) + vec2(0.5)) / vec2(sz) - pc.med_flow_uv, vec2(0.0), vec2(1.0));
+            vec2 prv_comp = texture(u_prev_thumb, uv_comp).rg;
+
+            min_edge = min(min_edge, max(cur.g, prv.g));
+            max_edge = max(max_edge, cur.g);
+            sum_diff_static += abs(cur.r - prv.r);
+            sum_diff_comp += abs(cur.r - prv_comp.r);
+        }
+    }
+    float diff_static = sum_diff_static * 0.25;
+    float diff_comp = sum_diff_comp * 0.25;
+
+    uint score = scores[idx];
+    if (pc.is_panning > 0.5) {
+        // Stationary HUD overlay stays fixed at screen (c) while the world shifts by med_flow_uv:
+        // diff_static stays near 0, persistent edge remains crisp, and compensated world diff exceeds static diff.
+        if (max_edge > 0.22 && min_edge > 0.16 && diff_static < 0.018 && diff_comp > diff_static + 0.010) {
+            score = min(255u, score + 28u);
+        } else if (diff_static > 0.032 || diff_comp + 0.005 < diff_static) {
+            score = (score > 20u) ? (score - 20u) : 0u;
+        } else if (max_edge < 0.10 && score > 0u) {
+            score = (score > 6u) ? (score - 6u) : 0u;
+        }
+        scores[idx] = score;
+    }
+
+    active_mask[idx] = (score >= 90u) ? 1u : 0u;
+}

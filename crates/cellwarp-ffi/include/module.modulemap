@@ -1,0 +1,4 @@
+module CellWarpFFI {
+    header "cellwarp_ffi.h"
+    export *
+}

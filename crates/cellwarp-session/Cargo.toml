@@ -1,0 +1,34 @@
+[package]
+name = "cellwarp-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cellwarp-protocol = { workspace = true }
+cellwarp-telemetry = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+libc = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay = { version = "0.7", default-features = false, features = [
+    "backend_gbm",
+    "backend_egl",
+    "renderer_gl",
+    "renderer_glow",
+    "desktop",
+    "wayland_frontend",
+    "xwayland",
+] }
+calloop = "0.14"
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+rustix = { version = "1", features = ["fs", "process", "event", "pipe"] }
+
+[dev-dependencies]
+libc = { workspace = true }
+rustix = { version = "1", features = ["fs", "process", "event", "pipe"] }

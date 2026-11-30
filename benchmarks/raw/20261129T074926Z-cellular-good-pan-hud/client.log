@@ -1,0 +1,396 @@
+Client certificate fingerprint: b407b7d33e3373e1dfbaeb89903a957275f064f0392732b8e956a91f45e2d18e
+[2m2026-11-29T07:49:27.315900Z[0m [32m INFO[0m [2mcellwarp_client_cli::decode[0m[2m:[0m initialized VAAPI hardware video decoder [3mdevice[0m[2m=[0m/dev/dri/renderD128 [3mcodec[0m[2m=[0mHevc
+[2m2026-11-29T07:49:27.525530Z[0m [32m INFO[0m [2mcellwarp_client_cli::gamepad[0m[2m:[0m no Linux evdev gamepad found; running with idle controller input
+[2m2026-11-29T07:49:27.867083Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m negotiated Phase 4 warp parameters [3maccepted_warp[0m[2m=[0mWarpStreamConfig { enabled: true, overscan_pct: 0, fov_deg: 90, hud_mask_enabled: true, hud_grid_w: 128, hud_grid_h: 72, nominal_width: 1280, nominal_height: 720 }
+[2m2026-11-29T07:49:27.936534Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m negotiated video stream [3maccepted[0m[2m=[0mVideoStreamConfig { codec: Hevc, pixel_format: Nv12, width: 1280, height: 720, fps: 60, bitrate_kbps: 2500, intra_refresh_frames: 45, roi_preset: DefaultGameplay }
+[2m2026-11-29T07:49:28.075985Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2244 [3mfec_pct[0m[2m=[0m14.1%
+[2m2026-11-29T07:49:28.102584Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1903 [3mfec_pct[0m[2m=[0m13.5%
+[2m2026-11-29T07:49:28.123831Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1635 [3mfec_pct[0m[2m=[0m12.9%
+[2m2026-11-29T07:49:28.702654Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1898 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:28.823043Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2156 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:28.946102Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2432 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:29.074464Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2711 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:29.194770Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2997 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 74
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 75
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 76
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 77
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 78
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 79
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 80
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:29.472217Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2740 [3mfec_pct[0m[2m=[0m8.3%
+[2m2026-11-29T07:49:29.510298Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2327 [3mfec_pct[0m[2m=[0m8.1%
+[2m2026-11-29T07:49:29.550586Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1893 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:29.598693Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1624 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:30.047457Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1899 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.177588Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2160 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.297279Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2430 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.425115Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2703 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.551846Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3000 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.667007Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3281 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.777257Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3538 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:30.877708Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3788 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 96
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 97
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 98
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 99
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:30.995252Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m4103 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 100
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 101
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 1
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 2
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 3
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 4
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 5
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:31.208260Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3647 [3mfec_pct[0m[2m=[0m8.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 6
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 7
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:31.238283Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3165 [3mfec_pct[0m[2m=[0m8.3%
+[hevc @ 0x562081fded80] Could not find ref with POC 8
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:31.257853Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2809 [3mfec_pct[0m[2m=[0m9.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 9
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:31.276210Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2319 [3mfec_pct[0m[2m=[0m9.5%
+[hevc @ 0x562081fded80] Could not find ref with POC 10
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:31.332557Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2032 [3mfec_pct[0m[2m=[0m10.1%
+[2m2026-11-29T07:49:31.345084Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1769 [3mfec_pct[0m[2m=[0m10.4%
+[2m2026-11-29T07:49:31.358690Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1500 [3mfec_pct[0m[2m=[0m10.6%
+[2m2026-11-29T07:49:31.386937Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1093 [3mfec_pct[0m[2m=[0m10.8%
+[2m2026-11-29T07:49:31.411093Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m807 [3mfec_pct[0m[2m=[0m10.8%
+[2m2026-11-29T07:49:32.022430Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1092 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:32.173808Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1387 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:32.299976Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1640 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:32.450508Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1938 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:32.565516Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2195 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 82
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 83
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 84
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 85
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 86
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:32.699201Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2474 [3mfec_pct[0m[2m=[0m8.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 87
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 34
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 35
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 36
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 37
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 38
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:33.421310Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2764 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:33.543934Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2505 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:33.999718Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2775 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:34.148940Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3035 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:34.327514Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3312 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:34.521497Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3606 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 71
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 72
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 73
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:34.626034Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3864 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 75
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 76
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:34.800612Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m4134 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:34.860313Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3871 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:34.882079Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3332 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:34.903948Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2957 [3mfec_pct[0m[2m=[0m8.4%
+[2m2026-11-29T07:49:34.928010Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2492 [3mfec_pct[0m[2m=[0m8.4%
+[2m2026-11-29T07:49:34.949676Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2127 [3mfec_pct[0m[2m=[0m8.4%
+[2m2026-11-29T07:49:34.967629Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1792 [3mfec_pct[0m[2m=[0m8.3%
+[2m2026-11-29T07:49:34.998756Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1358 [3mfec_pct[0m[2m=[0m8.3%
+[2m2026-11-29T07:49:35.027408Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m970 [3mfec_pct[0m[2m=[0m8.7%
+[2m2026-11-29T07:49:35.100500Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m700 [3mfec_pct[0m[2m=[0m8.7%
+[2m2026-11-29T07:49:35.547203Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m957 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:35.694192Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1230 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:35.858480Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1536 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:36.003569Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1828 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:36.123347Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2092 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:36.246104Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2357 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 98
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 99
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 100
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:36.373931Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2632 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 101
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 102
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:36.513708Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2917 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 38
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 39
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 40
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 41
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 42
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:37.148553Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3172 [3mfec_pct[0m[2m=[0m8.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 43
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:37.325680Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2838 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:37.423444Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2334 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:37.423465Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1944 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:37.442920Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1657 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:37.895641Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1912 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:38.022970Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2175 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:38.146343Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2451 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:38.267147Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2722 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 68
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 69
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 70
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 71
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 72
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:38.397112Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3017 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 73
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:38.615813Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2481 [3mfec_pct[0m[2m=[0m8.9%
+[2m2026-11-29T07:49:38.648637Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2053 [3mfec_pct[0m[2m=[0m8.7%
+[2m2026-11-29T07:49:38.677932Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1634 [3mfec_pct[0m[2m=[0m8.4%
+[2m2026-11-29T07:49:38.724799Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1322 [3mfec_pct[0m[2m=[0m8.3%
+[2m2026-11-29T07:49:39.299683Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1614 [3mfec_pct[0m[2m=[0m8.4%
+[2m2026-11-29T07:49:39.425375Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1876 [3mfec_pct[0m[2m=[0m8.7%
+[2m2026-11-29T07:49:39.571338Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2181 [3mfec_pct[0m[2m=[0m10.9%
+[2m2026-11-29T07:49:39.699774Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2461 [3mfec_pct[0m[2m=[0m10.3%
+[2m2026-11-29T07:49:39.818461Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2732 [3mfec_pct[0m[2m=[0m10.1%
+[2m2026-11-29T07:49:39.945212Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3019 [3mfec_pct[0m[2m=[0m9.3%
+[2m2026-11-29T07:49:40.076997Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3329 [3mfec_pct[0m[2m=[0m10.1%
+[2m2026-11-29T07:49:40.195115Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3629 [3mfec_pct[0m[2m=[0m10.3%
+[2m2026-11-29T07:49:40.490201Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3232 [3mfec_pct[0m[2m=[0m8.7%
+[2m2026-11-29T07:49:40.534123Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2874 [3mfec_pct[0m[2m=[0m8.3%
+[2m2026-11-29T07:49:40.583125Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2529 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:40.620903Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2256 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:41.151697Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2530 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 166
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 167
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 168
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 169
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 170
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:41.315477Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2827 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:41.448963Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2489 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:41.929642Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2786 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.054164Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3074 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.174865Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3362 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:42.298403Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3624 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 60
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 61
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 62
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 63
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 64
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:42.456983Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3895 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.572482Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3393 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.594192Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3023 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.603291Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2683 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.632464Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2230 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.650075Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1967 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.667610Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1657 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:42.702934Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1207 [3mfec_pct[0m[2m=[0m8.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 38
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 39
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 40
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 41
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 42
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:43.452178Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1508 [3mfec_pct[0m[2m=[0m11.0%
+[2m2026-11-29T07:49:43.577001Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1760 [3mfec_pct[0m[2m=[0m9.9%
+[2m2026-11-29T07:49:43.694573Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2010 [3mfec_pct[0m[2m=[0m8.6%
+[2m2026-11-29T07:49:43.823919Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2276 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:43.946381Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2549 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:44.068389Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2832 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 57
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 58
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 59
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 60
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 61
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 62
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:44.219617Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3122 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:44.350760Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2807 [3mfec_pct[0m[2m=[0m8.5%
+[2m2026-11-29T07:49:44.387502Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2365 [3mfec_pct[0m[2m=[0m8.6%
+[2m2026-11-29T07:49:44.428567Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1977 [3mfec_pct[0m[2m=[0m8.6%
+[2m2026-11-29T07:49:44.468234Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1725 [3mfec_pct[0m[2m=[0m8.6%
+[2m2026-11-29T07:49:44.921508Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m1987 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:45.047646Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2259 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:45.169972Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2528 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:45.298560Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2813 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:45.428157Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3109 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:45.657323Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3426 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:45.801801Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3678 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:46.040948Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3382 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:46.072092Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3086 [3mfec_pct[0m[2m=[0m0.0%
+[2m2026-11-29T07:49:46.122276Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2832 [3mfec_pct[0m[2m=[0m0.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 124
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 125
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 126
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 127
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 128
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 129
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:46.557850Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2582 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:46.603237Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2243 [3mfec_pct[0m[2m=[0m8.0%
+[hevc @ 0x562081fded80] Could not find ref with POC 30
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 31
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 32
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[hevc @ 0x562081fded80] Could not find ref with POC 34
+[hevc @ 0x562081fded80] Error constructing the frame RPS.
+[hevc @ 0x562081fded80] Skipping invalid undecodable NALU: 1
+[2m2026-11-29T07:49:47.599173Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2500 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:47.769071Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m2752 [3mfec_pct[0m[2m=[0m8.0%
+[2m2026-11-29T07:49:47.937721Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m client video duration reached [3mduration_secs[0m[2m=[0m20
+[2m2026-11-29T07:49:47.939899Z[0m [32m INFO[0m [2mcellwarp_client_cli[0m[2m:[0m host SCReAM adaptation [3mtarget_fps[0m[2m=[0m60 [3mtarget_bitrate_kbps[0m[2m=[0m3013 [3mfec_pct[0m[2m=[0m0.0%
+Video Telemetry Summary: decoded_frames=1093, dropped_frames=18, fec_recovered_slices=192, avg_fps=54.48, avg_decode_ms=4.29, qdelay_ms=24.13, loss_permille=0, hw_vaapi=true, audio_frames=0, audio_fec=0, audio_plc=0, audio_silence=0, warp_updates=2401, warp_locked=false, gain=(0.000,0.000), hud_tiles=0, input_unrecoverable_gaps=0, trace_written=1093, trace_dropped=0
