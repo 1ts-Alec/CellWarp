@@ -489,6 +489,15 @@ impl HeadlessState {
     }
 
     /// Inject raw HID events into this compositor's private seat.
+    /// Where `target`'s surface sits in output space (X11 windows report their
+    /// own geometry; Wayland toplevels are placed at the origin).
+    fn surface_origin(target: &FocusTarget) -> Point<f64, Logical> {
+        match target {
+            FocusTarget::X11(window) => window.geometry().loc.to_f64(),
+            FocusTarget::Wayland(_) => Point::from((0.0, 0.0)),
+        }
+    }
+
     fn inject_hid(&mut self, events: &[HidEvent]) {
         let focus = self.topmost_focus();
         let time = self.start.elapsed().as_millis() as u32;
@@ -503,6 +512,34 @@ impl HeadlessState {
                     let pressed = event.value != 0;
                     let is_pointer_button = event.code >= 0x110 && event.code <= 0x11f;
                     if is_pointer_button {
+                        if pressed {
+                            if let Some(target) = focus.clone() {
+                                // Click-to-focus: re-entering the window makes the XWM send
+                                // WM_TAKE_FOCUS again, so a game that lost foreground state
+                                // (Wine/Unity stop reading the gamepad) gets it back.
+                                if let Some(keyboard) = self.seat.get_keyboard() {
+                                    let serial = self.tick_serial();
+                                    keyboard.set_focus(self, None, serial);
+                                    let serial = self.tick_serial();
+                                    keyboard.set_focus(self, Some(target.clone()), serial);
+                                }
+                                // Make sure the pointer is over the window before the press.
+                                if let Some(pointer) = self.seat.get_pointer() {
+                                    let serial = self.tick_serial();
+                                    let location = self.cursor;
+                                    let origin = Self::surface_origin(&target);
+                                    pointer.motion(
+                                        self,
+                                        Some((target, origin)),
+                                        &MotionEvent {
+                                            location,
+                                            serial,
+                                            time,
+                                        },
+                                    );
+                                }
+                            }
+                        }
                         if let Some(pointer) = self.seat.get_pointer() {
                             let serial = self.tick_serial();
                             pointer.button(
@@ -596,9 +633,12 @@ impl HeadlessState {
                             if let Some(target) = focus.clone() {
                                 let serial = self.tick_serial();
                                 let location = self.cursor;
+                                // The focus tuple takes the *surface's* position; passing
+                                // the cursor here put every click at the window's (0,0).
+                                let origin = Self::surface_origin(&target);
                                 pointer.motion(
                                     self,
-                                    Some((target, location)),
+                                    Some((target, origin)),
                                     &MotionEvent {
                                         location,
                                         serial,

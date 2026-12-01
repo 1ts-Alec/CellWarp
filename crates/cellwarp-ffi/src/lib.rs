@@ -1846,6 +1846,62 @@ pub unsafe extern "C" fn cw_audio_buffer_pop(
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Pointer / keyboard for the session's own seat (never the host's desktop).
+
+/// One evdev-style event: `ev_type` 1 = key/button (value 1/0), 2 = relative
+/// axis (value = signed delta). Codes: buttons 0x110 left / 0x111 right /
+/// 0x112 middle; axes 0 = X, 1 = Y, 6 = horizontal wheel, 8 = wheel.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CwHidEvent {
+    pub ev_type: u16,
+    pub code: u16,
+    pub value: i32,
+}
+
+/// Pack up to 4 events into a 44-byte HID datagram (`0x08`) for
+/// [`cw_session_send_datagram`]. The host moves a pointer inside the streamed
+/// session (clamped to the output) and clicks re-focus the game window.
+/// Datagrams can be lost: send button presses/releases twice.
+///
+/// # Safety
+/// `events` readable for `count` items; `out_buf` writable for `out_cap`
+/// bytes (>= 44); `out_len` valid.
+#[no_mangle]
+pub unsafe extern "C" fn cw_build_hid_datagram(
+    seq_id: u32,
+    client_time_us: u32,
+    events: *const CwHidEvent,
+    count: usize,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if events.is_null() || out_buf.is_null() || out_len.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let n = count.min(cellwarp_protocol::hid::MAX_HID_EVENTS);
+        let evs: Vec<cellwarp_protocol::hid::HidEvent> = std::slice::from_raw_parts(events, n)
+            .iter()
+            .map(|e| cellwarp_protocol::hid::HidEvent {
+                ev_type: e.ev_type,
+                code: e.code,
+                value: e.value,
+            })
+            .collect();
+        let dg = cellwarp_protocol::wire::UplinkHidDatagram::new(seq_id, client_time_us, &evs);
+        let bytes = dg.as_wire_bytes();
+        if bytes.len() > out_cap {
+            return Err(CwStatus::BufferTooSmall);
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len());
+        *out_len = bytes.len();
+        Ok(())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
@@ -1903,6 +1959,26 @@ mod tests {
     }
 
     #[test]
+    fn hid_datagram_roundtrips_through_protocol() {
+        let evs = [
+            CwHidEvent { ev_type: 2, code: 0, value: -12 },
+            CwHidEvent { ev_type: 2, code: 1, value: 7 },
+            CwHidEvent { ev_type: 1, code: 0x110, value: 1 },
+        ];
+        let mut buf = [0u8; 64];
+        let mut len = 0usize;
+        let st = unsafe { cw_build_hid_datagram(3, 99, evs.as_ptr(), evs.len(), buf.as_mut_ptr(), buf.len(), &mut len) };
+        assert_eq!(st, CwStatus::Ok);
+        assert_eq!(len, 44);
+        let dg = cellwarp_protocol::wire::UplinkHidDatagram::from_wire_bytes(&buf[..len]).unwrap();
+        let got: Vec<_> = dg.iter_events().collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[0].ev_type, got[0].code, got[0].value), (2, 0, -12));
+        assert_eq!((got[2].code, got[2].value), (0x110, 1));
+        assert_eq!(unsafe { cw_build_hid_datagram(0, 0, evs.as_ptr(), 1, buf.as_mut_ptr(), 10, &mut len) }, CwStatus::BufferTooSmall);
+    }
+
+    #[test]
     fn ffi_struct_layouts_match_c_header() {
         use std::mem::{offset_of, size_of};
         assert_eq!(size_of::<CwEncodedFrame>(), 40);
@@ -1932,6 +2008,7 @@ mod tests {
         assert_eq!(offset_of!(CwAudioConfig, sample_rate_hz), 4);
         assert_eq!(offset_of!(CwAudioConfig, bitrate_kbps), 8);
         assert_eq!(size_of::<CwAudioAction>(), 8);
+        assert_eq!(size_of::<CwHidEvent>(), 8);
         assert_eq!(offset_of!(CwAudioAction, data_len), 4);
     }
 

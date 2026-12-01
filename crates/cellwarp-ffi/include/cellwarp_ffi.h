@@ -394,6 +394,38 @@ CwStatus cw_audio_buffer_push(CwAudioBuffer *buffer, const uint8_t *data, size_t
  * dst_cap >= 1500 always fits an Opus packet. */
 CwStatus cw_audio_buffer_pop(CwAudioBuffer *buffer, uint8_t *dst, size_t dst_cap, CwAudioAction *out_action);
 
+/* ---- Pointer / keyboard for the session's own seat ------------------------
+ * Drives a pointer inside the streamed session only (never the host desktop).
+ * ev_type 1 = key/button (value 1 press / 0 release), 2 = relative axis.
+ * Codes: CW_BTN_*; CW_REL_X/Y deltas in output pixels, CW_REL_WHEEL steps.
+ * A button press also re-focuses the game window. Datagrams can be lost:
+ * send presses/releases twice. Send the result with cw_session_send_datagram. */
+#define CW_HID_KEY 1
+#define CW_HID_REL 2
+#define CW_BTN_LEFT   0x110
+#define CW_BTN_RIGHT  0x111
+#define CW_BTN_MIDDLE 0x112
+#define CW_REL_X      0
+#define CW_REL_Y      1
+#define CW_REL_HWHEEL 6
+#define CW_REL_WHEEL  8
+
+typedef struct CwHidEvent {
+    uint16_t ev_type;
+    uint16_t code;
+    int32_t value;
+} CwHidEvent;
+
+/* Up to 4 events per datagram; out_cap >= 44. */
+CwStatus cw_build_hid_datagram(
+    uint32_t seq_id,
+    uint32_t client_time_us,
+    const CwHidEvent *events,
+    size_t count,
+    uint8_t *out_buf,
+    size_t out_cap,
+    size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif
