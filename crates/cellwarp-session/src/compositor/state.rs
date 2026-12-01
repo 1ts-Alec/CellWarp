@@ -166,6 +166,10 @@ pub struct HeadlessState {
     pub(crate) gpu_sync_readback: bool,
     /// Last periodic status log (debug observability for headless runs).
     pub(crate) last_status_log: Instant,
+    /// Surface commits from session apps (about one per frame they draw).
+    pub(crate) commits: u64,
+    /// `commits` and time at the last app-rate log.
+    pub(crate) rate_log: (u64, Instant),
 }
 
 impl HeadlessState {
@@ -336,18 +340,24 @@ impl HeadlessState {
         let size = Size::from((self.applied.width as i32, self.applied.height as i32));
         let damage = [Rectangle::from_size(size)];
 
+        // `draw_render_elements` takes elements front-most first (it skips
+        // anything hidden behind earlier opaque elements), so walk the
+        // stacking order top-down: popups, then X11 windows newest-first, then
+        // Wayland toplevels newest-first. Oldest-first put the game above a
+        // dialog it spawned (a launcher's cloud-save prompt stayed invisible
+        // while holding keyboard focus).
         let mut elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = Vec::new();
-        for toplevel in &self.toplevels {
+        for (popup, location) in self.popups.iter().rev() {
             elements.extend(render_elements_from_surface_tree(
                 &mut self.renderer,
-                toplevel.wl_surface(),
-                (0, 0),
+                popup.wl_surface(),
+                (location.x, location.y),
                 1.0,
                 1.0,
                 Kind::Unspecified,
             ));
         }
-        for window in &self.x11_surfaces {
+        for window in self.x11_surfaces.iter().rev() {
             if let Some(surface) = window.wl_surface() {
                 let location = window.geometry().loc;
                 elements.extend(render_elements_from_surface_tree(
@@ -360,11 +370,11 @@ impl HeadlessState {
                 ));
             }
         }
-        for (popup, location) in &self.popups {
+        for toplevel in self.toplevels.iter().rev() {
             elements.extend(render_elements_from_surface_tree(
                 &mut self.renderer,
-                popup.wl_surface(),
-                (location.x, location.y),
+                toplevel.wl_surface(),
+                (0, 0),
                 1.0,
                 1.0,
                 Kind::Unspecified,
@@ -676,8 +686,43 @@ impl HeadlessState {
         }
     }
 
+    /// Every 10 s, log how fast the session's apps are actually drawing (the
+    /// compositor itself runs at a fixed rate, so its frame count says nothing
+    /// about the game) next to GPU load: tells "game is slow" from "stream is".
+    fn log_app_rate(&mut self) {
+        let (last_commits, since) = self.rate_log;
+        let elapsed = since.elapsed();
+        if elapsed < Duration::from_secs(10) {
+            return;
+        }
+        self.rate_log = (self.commits, Instant::now());
+        if self.toplevels.is_empty() && self.x11_surfaces.is_empty() {
+            return;
+        }
+        let rate = (self.commits - last_commits) as f64 / elapsed.as_secs_f64();
+        let gpu_busy_pct = std::fs::read_to_string("/sys/class/drm/renderD128/device/gpu_busy_percent")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok());
+        let focused = self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .map(|f| match f {
+                FocusTarget::X11(w) => format!("x11 {:?}", w.title()),
+                FocusTarget::Wayland(_) => "wayland".to_string(),
+            });
+        tracing::info!(
+            app_commits_per_s = format_args!("{rate:.1}"),
+            gpu_busy_pct = ?gpu_busy_pct,
+            windows = self.toplevels.len() + self.x11_surfaces.len(),
+            focused = ?focused,
+            "session app draw rate"
+        );
+    }
+
     fn on_tick(&mut self) -> TimeoutAction {
         self.render_frame();
+        self.log_app_rate();
         if self.last_status_log.elapsed() >= Duration::from_secs(2) {
             self.last_status_log = Instant::now();
             tracing::debug!(
@@ -723,6 +768,7 @@ impl CompositorHandler for HeadlessState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.commits += 1;
         on_commit_buffer_handler::<Self>(surface);
     }
 }
@@ -746,7 +792,14 @@ impl SeatHandler for HeadlessState {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&FocusTarget>) {}
+    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&FocusTarget>) {
+        let target = match focused {
+            Some(FocusTarget::X11(window)) => format!("x11 {:?} ({})", window.title(), window.class()),
+            Some(FocusTarget::Wayland(_)) => "wayland".to_string(),
+            None => "none".to_string(),
+        };
+        tracing::info!(%target, "session keyboard focus changed");
+    }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {}
 }
@@ -1182,6 +1235,8 @@ pub fn run_compositor(
         next_tick: Instant::now(),
         gpu_sync_readback: std::env::var_os("CELLWARP_COMPOSITOR_GPU_SYNC").is_some(),
         last_status_log: Instant::now(),
+        commits: 0,
+        rate_log: (0, Instant::now()),
     };
     state
         .reallocate_swapchain(u32::from(applied.width), u32::from(applied.height))
