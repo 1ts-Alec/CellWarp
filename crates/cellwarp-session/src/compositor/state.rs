@@ -317,6 +317,69 @@ impl HeadlessState {
         None
     }
 
+    /// The window under `point` in stacking order (what a click there hits).
+    /// Popups win; X11 windows are hit-tested newest-first; a Wayland
+    /// toplevel fills the output.
+    fn window_under(&self, point: Point<f64, Logical>) -> Option<FocusTarget> {
+        if let Some((popup, _)) = self.popups.last() {
+            return Some(FocusTarget::Wayland(popup.wl_surface().clone()));
+        }
+        if let Some(window) = self.x11_surfaces.iter().rev().find(|window| {
+            window.alive() && !window.is_override_redirect() && window.geometry().to_f64().contains(point)
+        }) {
+            return Some(FocusTarget::X11(window.clone()));
+        }
+        self.toplevels
+            .last()
+            .map(|toplevel| FocusTarget::Wayland(toplevel.wl_surface().clone()))
+            .or_else(|| self.topmost_focus())
+    }
+
+    /// Whether a newly mapped X11 window is a dialog to show at its own size,
+    /// centred, rather than a game window to fill the output: dialog-ish
+    /// window types, transients, and anything well under the output's size
+    /// (launchers' prompts, e.g. Nexus's cloud-save conflict box, are plain
+    /// "normal" windows of a few hundred pixels).
+    fn is_dialog(&self, window: &X11Surface) -> bool {
+        use smithay::xwayland::xwm::WmWindowType as T;
+        if window.is_transient_for().is_some() {
+            return true;
+        }
+        if matches!(
+            window.window_type(),
+            Some(T::Dialog | T::Utility | T::Splash | T::Notification | T::Toolbar)
+        ) {
+            return true;
+        }
+        // Size only counts once a game window fills the output: the first
+        // window of a session is the game even if it starts small.
+        let game_present = self
+            .x11_surfaces
+            .iter()
+            .any(|w| w != window && w.alive() && !w.is_override_redirect() && w.is_fullscreen());
+        let size = window.geometry().size;
+        let (out_w, out_h) = (i32::from(self.applied.width), i32::from(self.applied.height));
+        game_present && size.w > 0 && size.h > 0 && size.w * 4 < out_w * 3 && size.h * 4 < out_h * 3
+    }
+
+    /// Centre `size` on the output (clamped to it).
+    fn centred(&self, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+        let (out_w, out_h) = (i32::from(self.applied.width), i32::from(self.applied.height));
+        let size = Size::from((size.w.clamp(1, out_w), size.h.clamp(1, out_h)));
+        Rectangle::new(Point::from(((out_w - size.w) / 2, (out_h - size.h) / 2)), size)
+    }
+
+    /// Move an X11 window to the top of the stack (render order and focus).
+    fn raise_x11(&mut self, window: &X11Surface) {
+        if let Some(pos) = self.x11_surfaces.iter().position(|w| w == window) {
+            let w = self.x11_surfaces.remove(pos);
+            self.x11_surfaces.push(w);
+        }
+        if let Some(wm) = self.x11_wm.as_mut() {
+            let _ = wm.raise_window(window);
+        }
+    }
+
     /// Synchronize keyboard focus to [`Self::topmost_focus`].
     fn refresh_keyboard_focus(&mut self) {
         let target = self.topmost_focus();
@@ -523,15 +586,20 @@ impl HeadlessState {
                     let is_pointer_button = event.code >= 0x110 && event.code <= 0x11f;
                     if is_pointer_button {
                         if pressed {
-                            if let Some(target) = focus.clone() {
-                                // Click-to-focus: re-entering the window makes the XWM send
-                                // WM_TAKE_FOCUS again, so a game that lost foreground state
-                                // (Wine/Unity stop reading the gamepad) gets it back.
+                            if let Some(target) = self.window_under(self.cursor) {
+                                // Click-to-focus: give the clicked window the keyboard (and
+                                // raise it) when it doesn't have it, so a game that lost
+                                // focus to a dialog gets it back. A click on the already
+                                // focused window leaves focus alone: bouncing it out and back
+                                // in made Control open its pause menu on every tap.
                                 if let Some(keyboard) = self.seat.get_keyboard() {
-                                    let serial = self.tick_serial();
-                                    keyboard.set_focus(self, None, serial);
-                                    let serial = self.tick_serial();
-                                    keyboard.set_focus(self, Some(target.clone()), serial);
+                                    if keyboard.current_focus().as_ref() != Some(&target) {
+                                        if let FocusTarget::X11(window) = &target {
+                                            self.raise_x11(&window.clone());
+                                        }
+                                        let serial = self.tick_serial();
+                                        keyboard.set_focus(self, Some(target.clone()), serial);
+                                    }
                                 }
                                 // Make sure the pointer is over the window before the press.
                                 if let Some(pointer) = self.seat.get_pointer() {
@@ -640,7 +708,7 @@ impl HeadlessState {
                             .y
                             .clamp(0.0, f64::from(self.applied.height.saturating_sub(1)));
                         if let Some(pointer) = self.seat.get_pointer() {
-                            if let Some(target) = focus.clone() {
+                            if let Some(target) = self.window_under(self.cursor) {
                                 let serial = self.tick_serial();
                                 let location = self.cursor;
                                 // The focus tuple takes the *surface's* position; passing
@@ -963,10 +1031,17 @@ impl XwmHandler for HeadlessState {
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        let size = Size::from((self.applied.width as i32, self.applied.height as i32));
-        let _ = window.set_fullscreen(true);
-        let _ = window.set_activated(true);
-        let _ = window.configure(Rectangle::new(Point::from((0, 0)), size));
+        if self.is_dialog(&window) {
+            let rect = self.centred(window.geometry().size);
+            let _ = window.set_activated(true);
+            let _ = window.configure(rect);
+            tracing::info!(title = %window.title(), w = rect.size.w, h = rect.size.h, "mapped dialog window at its own size");
+        } else {
+            let size = Size::from((self.applied.width as i32, self.applied.height as i32));
+            let _ = window.set_fullscreen(true);
+            let _ = window.set_activated(true);
+            let _ = window.configure(Rectangle::new(Point::from((0, 0)), size));
+        }
         let _ = window.set_mapped(true);
         self.x11_surfaces.retain(|existing| *existing != window);
         self.x11_surfaces.push(window);
@@ -1002,6 +1077,16 @@ impl XwmHandler for HeadlessState {
         h: Option<u32>,
         _reorder: Option<smithay::xwayland::xwm::Reorder>,
     ) {
+        if window.is_mapped() && !window.is_fullscreen() {
+            // A dialog: honour its size, keep it centred.
+            let current = window.geometry().size;
+            let size = Size::from((
+                w.map_or(current.w, |v| v as i32),
+                h.map_or(current.h, |v| v as i32),
+            ));
+            let _ = window.configure(self.centred(size));
+            return;
+        }
         let size = Size::from((
             w.map_or(self.applied.width as i32, |v| v as i32),
             h.map_or(self.applied.height as i32, |v| v as i32),
@@ -1019,6 +1104,20 @@ impl XwmHandler for HeadlessState {
     }
 
     fn property_notify(&mut self, _xwm: XwmId, _window: X11Surface, _property: WmWindowProperty) {}
+
+    fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let size = Size::from((self.applied.width as i32, self.applied.height as i32));
+        let _ = window.set_fullscreen(true);
+        let _ = window.configure(Rectangle::new(Point::from((0, 0)), size));
+    }
+
+    fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        // Games are kept fullscreen; a dialog that asks stays at its size.
+        if self.is_dialog(&window) {
+            let _ = window.set_fullscreen(false);
+            let _ = window.configure(self.centred(window.geometry().size));
+        }
+    }
 
     fn resize_request(
         &mut self,
