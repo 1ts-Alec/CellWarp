@@ -52,11 +52,21 @@ mod linux {
 
     use super::{GamepadError, VirtualGamepad};
 
+    /// Linux's `BTN_X` / `BTN_Y` (aliases evdev doesn't name): same codes as
+    /// `BTN_NORTH` (0x133) / `BTN_WEST` (0x134).
+    const BTN_X: KeyCode = KeyCode::BTN_NORTH;
+    const BTN_Y: KeyCode = KeyCode::BTN_WEST;
+
+    // Face buttons follow the Linux xpad driver, which is what SDL, Steam and
+    // Proton expect from a pad identifying as an Xbox 360 controller: the left
+    // (X) button is BTN_X and the top (Y) button is BTN_Y. Note BTN_X is the
+    // same code as BTN_NORTH (0x133) and BTN_Y as BTN_WEST (0x134), so mapping
+    // by the compass names would swap X and Y in every game.
     const GAMEPAD_KEYS: [(u16, KeyCode); 11] = [
         (buttons::SOUTH, KeyCode::BTN_SOUTH),
         (buttons::EAST, KeyCode::BTN_EAST),
-        (buttons::WEST, KeyCode::BTN_WEST),
-        (buttons::NORTH, KeyCode::BTN_NORTH),
+        (buttons::WEST, BTN_X),
+        (buttons::NORTH, BTN_Y),
         (buttons::LB, KeyCode::BTN_TL),
         (buttons::RB, KeyCode::BTN_TR),
         (buttons::SELECT, KeyCode::BTN_SELECT),
@@ -84,8 +94,8 @@ mod linux {
         [
             key_ev(buttons::SOUTH, KeyCode::BTN_SOUTH),
             key_ev(buttons::EAST, KeyCode::BTN_EAST),
-            key_ev(buttons::WEST, KeyCode::BTN_WEST),
-            key_ev(buttons::NORTH, KeyCode::BTN_NORTH),
+            key_ev(buttons::WEST, BTN_X),
+            key_ev(buttons::NORTH, BTN_Y),
             key_ev(buttons::LB, KeyCode::BTN_TL),
             key_ev(buttons::RB, KeyCode::BTN_TR),
             key_ev(buttons::SELECT, KeyCode::BTN_SELECT),
@@ -165,6 +175,24 @@ mod tests {
     use evdev::{AbsoluteAxisCode, EventSummary, KeyCode};
 
     use super::*;
+
+    #[test]
+    fn face_buttons_follow_xpad_layout() {
+        // X (left) must reach games as 0x133 and Y (top) as 0x134, like a real
+        // Xbox 360 pad under the xpad driver; otherwise X and Y are swapped.
+        let pressed = |mask: u16| -> Vec<u16> {
+            let state = InputState { buttons: mask, ..Default::default() };
+            state_to_evdev_events(&state)
+                .iter()
+                .filter(|e| e.event_type() == evdev::EventType::KEY && e.value() == 1)
+                .map(|e| e.code())
+                .collect()
+        };
+        assert_eq!(pressed(buttons::WEST), vec![0x133]);
+        assert_eq!(pressed(buttons::NORTH), vec![0x134]);
+        assert_eq!(pressed(buttons::SOUTH), vec![0x130]);
+        assert_eq!(pressed(buttons::EAST), vec![0x131]);
+    }
 
     #[test]
     fn state_to_evdev_maps_full_16bit_axes_and_buttons() {

@@ -230,8 +230,11 @@ impl EvdevController {
                             let mask = match code {
                                 KeyCode::BTN_SOUTH => Some(buttons::SOUTH),
                                 KeyCode::BTN_EAST => Some(buttons::EAST),
-                                KeyCode::BTN_WEST => Some(buttons::WEST),
-                                KeyCode::BTN_NORTH => Some(buttons::NORTH),
+                                // xpad layout (see the host's uinput.rs):
+                                // BTN_X is the left button, BTN_Y the top.
+                                // (evdev names these codes BTN_NORTH/BTN_WEST.)
+                                KeyCode::BTN_NORTH => Some(buttons::WEST),
+                                KeyCode::BTN_WEST => Some(buttons::NORTH),
                                 KeyCode::BTN_TL => Some(buttons::LB),
                                 KeyCode::BTN_TR => Some(buttons::RB),
                                 KeyCode::BTN_SELECT => Some(buttons::SELECT),
