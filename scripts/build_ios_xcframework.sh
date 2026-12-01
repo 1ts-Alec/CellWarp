@@ -15,6 +15,10 @@ OUT_DIR="$(mkdir -p "${1:-$ROOT_DIR/dist}" && cd "${1:-$ROOT_DIR/dist}" && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target-ios}"
 TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 FRAMEWORK="$OUT_DIR/CellWarpFFI.xcframework"
+# libopus (audiopus_sys) is built with CMake; its cmake_minimum_required
+# predates 3.5, which CMake 4 rejects without this.
+export CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}"
+command -v cmake >/dev/null || { echo "error: cmake missing (brew install cmake)" >&2; exit 1; }
 
 [[ "$(uname)" == Darwin ]] || { echo "error: run this on macOS" >&2; exit 1; }
 command -v xcodebuild >/dev/null || { echo "error: Xcode command line tools missing" >&2; exit 1; }

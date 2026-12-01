@@ -22,7 +22,7 @@ Operator-facing docs: [`host-daemon.md`](host-daemon.md).
 | **Clean-chain flag** | skip decoding frames with `CwEncodedFrame.chain_clean == false` (§6) |
 | **Panel shape + refresh** | `cw_session_offer_virtual_output(…)` with a size in the **phone's own aspect ratio** (§2a) and 120000 mHz on ProMotion |
 | **Async events** | poll `cw_session_poll_event` on a background thread |
-| **Audio** | `cw_session_negotiate_audio` → `cw_audio_buffer_*` → decode Opus with `AVAudioConverter` (§5a) |
+| **Audio** | `cw_session_negotiate_audio` → `cw_audio_buffer_push` / `cw_audio_buffer_render` (PCM, libopus PLC built in) (§5a) |
 
 `PROTOCOL_VERSION` is now `2`. Clients accept any host ≥ 1; v2 features
 require `CwNegotiatedSession.protocol_version >= 2`.
@@ -207,29 +207,33 @@ Only metadata is read by `cw_core_build_frame_feedback`, so call it after
 
 ```c
 CwAudioConfig ac;
-cw_session_negotiate_audio(s, 48 /* kbps */, 2000, &ac);   // after connect
-CwAudioBuffer *ab = cw_audio_buffer_new(0, 0, ac.sample_rate_hz * ac.frame_duration_ms / 1000);
+cw_session_negotiate_audio(s, 0 /* host default */, 2000, &ac);   // after connect
+CwAudioBuffer *ab = cw_audio_buffer_new(2, 16, ac.sample_rate_hz * ac.frame_duration_ms / 1000);
 // datagram thread:  if (buf[0] == 0x04) cw_audio_buffer_push(ab, buf, len);
-// audio thread, every 20 ms of output needed:
-uint8_t pkt[1500]; CwAudioAction a;
-switch (cw_audio_buffer_pop(ab, pkt, sizeof pkt, &a) == CW_STATUS_OK ? a.kind : CW_AUDIO_SILENCE) {
-  case CW_AUDIO_DECODE:     /* decode pkt[0..a.data_len] */
-  case CW_AUDIO_DECODE_FEC: /* decode with FEC flag: recovers the lost frame */
-  case CW_AUDIO_CONCEAL:    /* decoder PLC for a.frame_samples */
-  case CW_AUDIO_SILENCE:    /* zeros for a.frame_samples (960 if NO_DATA) */
+// audio render thread, every 20 ms of output needed:
+float pcm[1920]; size_t frames;
+if (cw_audio_buffer_render(ab, pcm, 1920, &frames) != CW_STATUS_OK) {
+    /* still filling: play 960 frames of silence */
 }
+/* else: pcm holds `frames` interleaved stereo 48 kHz samples */
 ```
 
-* Stereo Opus, 48 kHz, 20 ms frames, in-band FEC on, silence suppression on
-  (the host sends small keep-alive packets while silent: those pop as
-  `SILENCE`, so don't run PLC on them).
-* iOS: `AVAudioConverter` from `AudioStreamBasicDescription{mFormatID =
-  kAudioFormatOpus, 48000, 2 ch, 960 frames/packet}` to Float32 PCM, feeding
-  an `AVAudioSourceNode`. Apple's Opus decoder has no FEC/PLC switch: treat
-  `DECODE_FEC` and `CONCEAL` as silence (or repeat-fade the last frame) unless
-  you bundle libopus; the loss is 20 ms.
-* Pull-driven: pop from the render callback (or a 20 ms timer feeding a small
-  ring); the buffer starts after 2 frames (40 ms) and caps at 12.
+* `cw_audio_buffer_render` decodes with a bundled libopus, so nothing on the
+  platform side decodes Opus. A lost packet is concealed (Opus PLC continues
+  the last sound and fades it, instead of a 20 ms hole); silence keep-alives
+  play as zeros without PLC.
+* The buffer adapts: a late packet (nothing newer queued yet) is concealed
+  and still played when it lands, and raises the playout depth by a frame
+  (up to half of `max_depth_frames`); the depth decays after 10 s without an
+  underrun, and a buffer left over-full sheds a frame. `cw_audio_buffer_stats`
+  reports concealed frames, underruns and the current depth.
+* The host adapts the Opus rate to the link: 32 kbps below 0.6 Mbps, 48 below
+  1.2, 64 below 2, 96 above, capped by its `--audio-bitrate-kbps` (default 96).
+  It is CELT-only (lowest delay), which has no in-band FEC; PLC covers loss.
+* `cw_audio_buffer_pop` still hands out raw Opus packets (`CW_AUDIO_*`
+  actions) for a client that brings its own decoder; use one or the other.
+* Pull-driven: render from the audio callback (PrismPlay's
+  `CellWarpAudioPlayer` does this into an `AVAudioSourceNode`).
 * Audio survives reconnects (the host's sink is session-lifetime); negotiate
   again after every `cw_session_connect`.
 
