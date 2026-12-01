@@ -20,7 +20,7 @@ pub const VALUED: &[(&str, &str, &str)] = &[
     ("bitrate_kbps", "--bitrate-kbps", "2500"),
     ("max_bitrate_kbps", "--max-bitrate-kbps", "10000"),
     ("audio", "--audio", "none"),
-    ("audio_bitrate_kbps", "--audio-bitrate-kbps", "48"),
+    ("audio_bitrate_kbps", "--audio-bitrate-kbps", "96"),
     ("bind", "--bind", "0.0.0.0:47990"),
     ("web_bind", "--web-bind", "127.0.0.1:47991"),
 ];

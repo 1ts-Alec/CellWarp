@@ -1,5 +1,5 @@
-//! Low-delay stereo `libopus` hardware-agnostic audio encoder (`32-64 kbps`)
-//! with in-band FEC enabled for cellular loss tolerance.
+//! Low-delay stereo `libopus` audio encoder (`32-128 kbps`, CELT-only).
+//! CELT has no in-band FEC; the client covers losses with Opus PLC.
 
 mod bindings {
     #![allow(
@@ -80,7 +80,7 @@ impl OpusAudioEncoder {
             if r1 != OPUS_OK as i32 {
                 return Err(opus_err(r1));
             }
-            let r2 = opus_encoder_ctl(enc.st, OPUS_SET_COMPLEXITY_REQUEST as i32, 5i32);
+            let r2 = opus_encoder_ctl(enc.st, OPUS_SET_COMPLEXITY_REQUEST as i32, 10i32);
             if r2 != OPUS_OK as i32 {
                 return Err(opus_err(r2));
             }

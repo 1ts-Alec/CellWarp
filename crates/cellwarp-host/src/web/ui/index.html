@@ -234,7 +234,7 @@ const CONFIG = {
   ],
   Audio: [
     ["audio", "Audio", "Stream game audio to the device.", SEL([["pipewire", "Enabled"], ["none", "Disabled"]])],
-    ["audio_bitrate_kbps", "Audio bitrate", "", SEL([["32", "32 kbps"], ["48", "48 kbps"], ["64", "64 kbps"]])],
+    ["audio_bitrate_kbps", "Maximum audio bitrate", "Lowered automatically on slow links.", SEL([["32", "32 kbps"], ["48", "48 kbps"], ["64", "64 kbps"], ["96", "96 kbps"], ["128", "128 kbps"]])],
   ],
   Network: [
     ["bind", "Stream address", "UDP address devices connect to.", null],

@@ -393,6 +393,21 @@ CwStatus cw_audio_buffer_push(CwAudioBuffer *buffer, const uint8_t *data, size_t
 /* CW_STATUS_NO_DATA until the buffer has filled (play silence meanwhile).
  * dst_cap >= 1500 always fits an Opus packet. */
 CwStatus cw_audio_buffer_pop(CwAudioBuffer *buffer, uint8_t *dst, size_t dst_cap, CwAudioAction *out_action);
+/* Pop the next 20 ms step and decode it with the built-in libopus decoder:
+ * packets decode, lost/late ones are concealed (PLC), silence is zeros.
+ * Writes interleaved stereo 48 kHz floats; *out_frames = samples per channel.
+ * out_cap_floats >= 1920 is enough. CW_STATUS_NO_DATA until filled.
+ * Use this or cw_audio_buffer_pop on a buffer, not both. */
+CwStatus cw_audio_buffer_render(CwAudioBuffer *buffer, float *out_pcm, size_t out_cap_floats, size_t *out_frames);
+
+typedef struct CwAudioStats {
+    uint64_t packets_received;
+    uint64_t concealed_frames;    /* lost or late frames filled by PLC */
+    uint64_t underruns;           /* next packet late; playout waited */
+    uint64_t packets_dropped_late;
+    uint32_t target_depth_frames; /* adaptive playout depth, 20 ms frames */
+} CwAudioStats;
+CwStatus cw_audio_buffer_stats(CwAudioBuffer *buffer, CwAudioStats *out_stats);
 
 /* ---- Pointer / keyboard for the session's own seat ------------------------
  * Drives a pointer inside the streamed session only (never the host desktop).

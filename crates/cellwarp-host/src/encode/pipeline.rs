@@ -77,6 +77,8 @@ pub struct HostAdaptationShared {
     pub target_fps: AtomicU16,
     pub base_fps: u16,
     pub audio_bitrate_kbps: AtomicU16,
+    /// Configured `--audio-bitrate-kbps`: the adaptive audio rate never exceeds it.
+    pub audio_cap_kbps: u16,
     /// Smoothed loss permille mirrored from `AdaptiveFecPolicy` or feedback.
     pub fec_parity_override: AtomicU16,
     /// Active target overhead ratio in permille (`0..=350`).
@@ -116,6 +118,7 @@ impl HostAdaptationShared {
             target_fps: AtomicU16::new(initial_fps.max(1)),
             base_fps: initial_fps.max(1),
             audio_bitrate_kbps: AtomicU16::new(initial_audio_kbps),
+            audio_cap_kbps: initial_audio_kbps,
             fec_parity_override: AtomicU16::new(u16::MAX),
             fec_ratio_permille: AtomicU16::new(0),
             next_frame_id: AtomicU32::new(0),

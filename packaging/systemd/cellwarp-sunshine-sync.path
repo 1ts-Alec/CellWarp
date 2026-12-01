@@ -1,0 +1,10 @@
+[Unit]
+Description=Mirror CellWarp's game list into Sunshine when it changes
+Documentation=file://%h/cellwarp/docs/host-daemon.md
+
+[Path]
+PathChanged=%h/.config/cellwarp/apps.toml
+PathChanged=%h/.config/cellwarp/covers
+
+[Install]
+WantedBy=default.target

@@ -140,7 +140,7 @@ impl Default for HostVideoOptions {
             enable_fec: true,
             scream_config: ScreamConfig::default(),
             audio_mode: AudioCaptureMode::None,
-            audio_bitrate_kbps: 48,
+            audio_bitrate_kbps: 96,
             silence_suppression: true,
             warp_config: WarpStreamConfig::default(),
             interactive_scene_freeze: None,
@@ -256,7 +256,7 @@ impl HostNetworkControl {
             .store(decision.target_fps, Ordering::Relaxed);
         self.shared
             .audio_bitrate_kbps
-            .store(decision.audio_bitrate_kbps, Ordering::Relaxed);
+            .store(decision.audio_bitrate_kbps.min(self.shared.audio_cap_kbps), Ordering::Relaxed);
         self.shared
             .fec_ratio_permille
             .store(fec_pm, Ordering::Relaxed);
@@ -428,7 +428,7 @@ async fn start_video_pipeline(
         HostAdaptationShared::new(
             scream_cfg.initial_bitrate_kbps,
             cfg.fps,
-            opts.audio_bitrate_kbps.clamp(32, 64),
+            opts.audio_bitrate_kbps.clamp(32, 128),
             opts.enable_fec,
             opts.enable_pacing,
         )
@@ -594,7 +594,7 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
         video_opts
             .as_ref()
             .map(|o| o.audio_bitrate_kbps)
-            .unwrap_or(48),
+            .unwrap_or(96),
         video_opts.as_ref().map(|o| o.enable_fec).unwrap_or(true),
         video_opts.as_ref().map(|o| o.enable_pacing).unwrap_or(true),
     ));
@@ -999,7 +999,7 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
                                 bitrate_kbps: offer
                                     .bitrate_kbps
                                     .max(opts_ref.audio_bitrate_kbps)
-                                    .clamp(32, 64),
+                                    .clamp(32, 128),
                                 inband_fec: offer.inband_fec,
                                 silence_suppression: opts_ref.silence_suppression
                                     && offer.silence_suppression,

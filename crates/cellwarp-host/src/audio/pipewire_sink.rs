@@ -180,16 +180,19 @@ fn run_pw_audio_loop(
             if datas.is_empty() {
                 return;
             }
-            let valid_bytes = datas[0].chunk().size() as usize;
+            let chunk = datas[0].chunk();
+            let offset = chunk.offset() as usize;
+            let valid_bytes = chunk.size() as usize;
             let Some(raw) = datas[0].data() else {
                 return;
             };
-            let byte_len = valid_bytes.min(raw.len());
+            let start = offset.min(raw.len());
+            let byte_len = valid_bytes.min(raw.len() - start);
             let float_cnt = byte_len / std::mem::size_of::<f32>();
             if float_cnt == 0 {
                 return;
             }
-            for chunk in raw[..float_cnt * 4].chunks_exact(4) {
+            for chunk in raw[start..start + float_cnt * 4].chunks_exact(4) {
                 data.scratch_f32
                     .push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }

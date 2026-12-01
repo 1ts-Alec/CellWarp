@@ -1724,6 +1724,40 @@ pub unsafe extern "C" fn cw_session_negotiate_audio(
 /// thread, pop from the audio render thread.
 pub struct CwAudioBuffer {
     inner: std::sync::Mutex<cellwarp_client::audio::AudioJitterBuffer>,
+    /// libopus decoder for [`cw_audio_buffer_render`], created on first use.
+    decoder: std::sync::Mutex<Option<OpusDecoderBox>>,
+}
+
+/// Owned libopus decoder (48 kHz stereo, the only format the host sends).
+struct OpusDecoderBox(*mut audiopus_sys::OpusDecoder);
+
+// The decoder is only touched under `CwAudioBuffer::decoder`'s mutex.
+unsafe impl Send for OpusDecoderBox {}
+
+impl OpusDecoderBox {
+    fn new() -> Option<Self> {
+        let mut err = 0;
+        let dec = unsafe { audiopus_sys::opus_decoder_create(48_000, 2, &mut err) };
+        (err == audiopus_sys::OPUS_OK && !dec.is_null()).then_some(Self(dec))
+    }
+
+    /// Decode `packet` (None = conceal) into interleaved stereo `out`.
+    /// Returns samples per channel, or None on a decode error.
+    fn decode(&mut self, packet: Option<&[u8]>, fec: bool, out: &mut [f32], frame_samples: usize) -> Option<usize> {
+        let max = (out.len() / 2).min(5_760);
+        let want = if packet.is_none() || fec { frame_samples.min(max) } else { max };
+        let (ptr, len) = packet.map_or((std::ptr::null(), 0), |p| (p.as_ptr(), p.len() as i32));
+        let n = unsafe {
+            audiopus_sys::opus_decode_float(self.0, ptr, len, out.as_mut_ptr(), want as i32, i32::from(fec))
+        };
+        (n > 0).then_some(n as usize)
+    }
+}
+
+impl Drop for OpusDecoderBox {
+    fn drop(&mut self) {
+        unsafe { audiopus_sys::opus_decoder_destroy(self.0) };
+    }
 }
 
 /// `CwAudioAction.kind`: decode `data` as a normal Opus packet.
@@ -1766,6 +1800,7 @@ pub extern "C" fn cw_audio_buffer_new(
         );
         Box::into_raw(Box::new(CwAudioBuffer {
             inner: std::sync::Mutex::new(jb),
+            decoder: std::sync::Mutex::new(None),
         }))
     })
     .unwrap_or(std::ptr::null_mut())
@@ -1841,6 +1876,106 @@ pub unsafe extern "C" fn cw_audio_buffer_pop(
             kind,
             frame_samples: samples,
             data_len: len,
+        };
+        Ok(())
+    }))
+}
+
+/// Take the next 20 ms playout step and decode it to PCM with the built-in
+/// libopus decoder: normal packets decode, lost or late ones are concealed
+/// (libopus PLC, which fades the last sound out instead of cutting to
+/// silence), silence plays as zeros. Writes interleaved stereo 48 kHz float
+/// samples to `out_pcm` and the samples per channel to `out_frames`.
+/// Returns [`CwStatus::NoData`] until the buffer has filled (play silence
+/// meanwhile). `out_cap_floats` >= 1920 (960 frames x 2 channels) is enough.
+/// Use this or [`cw_audio_buffer_pop`] on a buffer, not both.
+///
+/// # Safety
+/// `buffer` and `out_frames` must be valid; `out_pcm` writable for
+/// `out_cap_floats` floats.
+#[no_mangle]
+pub unsafe extern "C" fn cw_audio_buffer_render(
+    buffer: *mut CwAudioBuffer,
+    out_pcm: *mut f32,
+    out_cap_floats: usize,
+    out_frames: *mut usize,
+) -> CwStatus {
+    use cellwarp_client::audio::AudioPlayoutAction as A;
+    guard_ffi(AssertUnwindSafe(|| {
+        if buffer.is_null() || out_pcm.is_null() || out_frames.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let buffer = &*buffer;
+        let mut jb = buffer.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let default_samples = usize::from(jb.frame_samples());
+        if out_cap_floats < default_samples * 2 {
+            return Err(CwStatus::BufferTooSmall);
+        }
+        let action = jb.pop_next_action().ok_or(CwStatus::NoData)?;
+        drop(jb);
+        let out = std::slice::from_raw_parts_mut(out_pcm, out_cap_floats);
+        let mut slot = buffer.decoder.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = OpusDecoderBox::new();
+        }
+        let dec = slot.as_mut().ok_or(CwStatus::ClientError)?;
+        let decoded = match &action {
+            A::DecodePacket(p) => dec.decode(Some(p), false, out, default_samples),
+            A::DecodeInBandFec(p) => dec.decode(Some(p), true, out, default_samples),
+            A::PacketLossConcealment { frame_samples } => dec.decode(None, false, out, usize::from(*frame_samples)),
+            A::Silence { .. } => None,
+        };
+        let frames = match (decoded, &action) {
+            (Some(n), _) => n,
+            (None, A::Silence { frame_samples }) => {
+                let n = usize::from(frame_samples.to_owned()).min(out_cap_floats / 2);
+                out[..n * 2].fill(0.0);
+                n
+            }
+            // A corrupt packet: conceal rather than glitch.
+            (None, _) => dec
+                .decode(None, false, out, default_samples)
+                .unwrap_or_else(|| {
+                    out[..default_samples * 2].fill(0.0);
+                    default_samples
+                }),
+        };
+        *out_frames = frames;
+        Ok(())
+    }))
+}
+
+/// Audio telemetry for a [`CwAudioBuffer`].
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CwAudioStats {
+    pub packets_received: u64,
+    /// Frames filled by concealment (lost or late packets).
+    pub concealed_frames: u64,
+    /// Times the next packet was late and playout waited for it.
+    pub underruns: u64,
+    pub packets_dropped_late: u64,
+    /// Current playout buffer target in 20 ms frames (grows with jitter).
+    pub target_depth_frames: u32,
+}
+
+/// Snapshot the buffer's audio telemetry.
+///
+/// # Safety
+/// `buffer` and `out_stats` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn cw_audio_buffer_stats(buffer: *mut CwAudioBuffer, out_stats: *mut CwAudioStats) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if buffer.is_null() || out_stats.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let st = (*buffer).inner.lock().unwrap_or_else(|e| e.into_inner()).stats();
+        *out_stats = CwAudioStats {
+            packets_received: st.packets_received,
+            concealed_frames: st.plc_frames + st.fec_recovered,
+            underruns: st.underruns,
+            packets_dropped_late: st.packets_dropped_late,
+            target_depth_frames: st.target_depth_frames,
         };
         Ok(())
     }))
@@ -1922,6 +2057,53 @@ mod tests {
     /// Mirrors `sizeof`/`offsetof` of `include/cellwarp_ffi.h` on 64-bit targets
     /// (aarch64-apple-ios, x86_64-linux); update both together.
     #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn audio_buffer_render_decodes_and_conceals() {
+        // Encode a real 440 Hz tone the way the host does (CELT-only).
+        let mut err = 0;
+        let enc = unsafe {
+            audiopus_sys::opus_encoder_create(48_000, 2, audiopus_sys::OPUS_APPLICATION_RESTRICTED_LOWDELAY, &mut err)
+        };
+        assert_eq!(err, audiopus_sys::OPUS_OK);
+        let buf = cw_audio_buffer_new(2, 0, 0);
+        let mut pcm = vec![0f32; 1920];
+        let mut frames = 0usize;
+        unsafe {
+            for seq in 1..=3u32 {
+                let tone: Vec<f32> = (0..1920)
+                    .map(|i| {
+                        let t = ((seq as usize - 1) * 960 + i / 2) as f32 / 48_000.0;
+                        0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                    })
+                    .collect();
+                let mut opus = [0u8; 512];
+                let n = audiopus_sys::opus_encode_float(enc, tone.as_ptr(), 960, opus.as_mut_ptr(), 512);
+                assert!(n > 0);
+                let mut w = Vec::new();
+                DownlinkAudioHeader::new(seq, seq * 20_000, 48, 2, 960, n as u16, 0)
+                    .encode_packet(&opus[..n as usize], &mut w)
+                    .unwrap();
+                assert_eq!(cw_audio_buffer_push(buf, w.as_ptr(), w.len()), CwStatus::Ok);
+            }
+            audiopus_sys::opus_encoder_destroy(enc);
+            let energy = |pcm: &[f32]| pcm.iter().map(|x| x * x).sum::<f32>();
+            for _ in 0..3 {
+                assert_eq!(cw_audio_buffer_render(buf, pcm.as_mut_ptr(), pcm.len(), &mut frames), CwStatus::Ok);
+                assert_eq!(frames, 960);
+            }
+            assert!(energy(&pcm) > 1.0, "decoded tone should be audible");
+            // Packet 4 is late: concealment continues the tone instead of silence.
+            assert_eq!(cw_audio_buffer_render(buf, pcm.as_mut_ptr(), pcm.len(), &mut frames), CwStatus::Ok);
+            assert_eq!(frames, 960);
+            assert!(energy(&pcm) > 0.1, "PLC should not be silent");
+            let mut st = CwAudioStats::default();
+            assert_eq!(cw_audio_buffer_stats(buf, &mut st), CwStatus::Ok);
+            assert_eq!((st.packets_received, st.underruns, st.concealed_frames, st.target_depth_frames), (3, 1, 1, 3));
+            assert_eq!(cw_audio_buffer_render(buf, pcm.as_mut_ptr(), 10, &mut frames), CwStatus::BufferTooSmall);
+            cw_audio_buffer_free(buf);
+        }
+    }
+
     #[test]
     fn audio_buffer_push_pop_roundtrip() {
         use cellwarp_protocol::wire::AUDIO_FLAG_SILENCE;
@@ -2009,6 +2191,7 @@ mod tests {
         assert_eq!(offset_of!(CwAudioConfig, bitrate_kbps), 8);
         assert_eq!(size_of::<CwAudioAction>(), 8);
         assert_eq!(size_of::<CwHidEvent>(), 8);
+        assert_eq!(size_of::<CwAudioStats>(), 40);
         assert_eq!(offset_of!(CwAudioAction, data_len), 4);
     }
 

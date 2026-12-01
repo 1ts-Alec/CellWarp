@@ -536,12 +536,17 @@ impl ScreamCongestionController {
     pub fn current_decision(&self, fec_overhead_ratio: f32) -> ScreamDecision {
         let total = (self.target_total_kbps.round() as u32).clamp(self.floor_kbps, self.config.max_bitrate_kbps);
         let media = compute_media_bitrate(total, self.floor_kbps, fec_overhead_ratio);
-        let audio = if total < 1_300 {
+        // Audio is a few percent of the link at these rates and is what
+        // listeners notice first, so it steps up early: 96 kbps stereo CELT
+        // is near-transparent for game audio, 32 kbps audibly smeared.
+        let audio = if total < 600 {
             32
-        } else if total < 2_400 {
+        } else if total < 1_200 {
             48
-        } else {
+        } else if total < 2_000 {
             64
+        } else {
+            96
         };
         ScreamDecision {
             total_pacing_kbps: total,

@@ -16,3 +16,4 @@ bytes = { workspace = true }
 quinn = { workspace = true }
 tokio = { workspace = true }
 zerocopy = { workspace = true }
+audiopus_sys = "0.2"

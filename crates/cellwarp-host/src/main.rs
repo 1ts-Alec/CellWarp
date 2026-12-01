@@ -259,8 +259,9 @@ struct Args {
     #[arg(long, value_enum, default_value_t = CliAudioMode::None)]
     audio: CliAudioMode,
 
-    /// Stereo Opus target bitrate in kbps (`32` to `64`).
-    #[arg(long, default_value_t = 48)]
+    /// Highest stereo Opus bitrate in kbps (`32` to `128`); the rate adapts
+    /// below this to the link (32 kbps under 0.6 Mbps up to 96 kbps from 2 Mbps).
+    #[arg(long, default_value_t = 96)]
     audio_bitrate_kbps: u16,
 
     /// Disable silence keepalive suppression during quiet periods.
@@ -620,7 +621,7 @@ async fn main() -> anyhow::Result<()> {
                 CliAudioMode::Pipewire => AudioCaptureMode::PipeWire,
                 CliAudioMode::TestTone => AudioCaptureMode::TestTone,
             },
-            audio_bitrate_kbps: args.audio_bitrate_kbps.clamp(32, 64),
+            audio_bitrate_kbps: args.audio_bitrate_kbps.clamp(32, 128),
             silence_suppression: !args.disable_silence_suppression,
             warp_config: WarpStreamConfig {
                 enabled: !args.disable_warp,

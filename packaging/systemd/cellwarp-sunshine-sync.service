@@ -1,0 +1,9 @@
+[Unit]
+Description=Mirror CellWarp's game list into Sunshine
+Documentation=file://%h/cellwarp/docs/host-daemon.md
+
+[Service]
+Type=oneshot
+# Waits for a running Sunshine stream to end before restarting Sunshine.
+TimeoutStartSec=infinity
+ExecStart=/usr/bin/python3 -I %h/.local/bin/cellwarp-sunshine-sync

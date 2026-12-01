@@ -183,6 +183,11 @@ impl SessionRuntime {
                 "PIPEWIRE_NODE".to_string(),
                 SESSION_AUDIO_SINK.to_string(),
             ),
+            // Wine/Proton's PulseAudio driver keeps ~10-20 ms of audio queued,
+            // less than the capture sink's locked 20 ms quantum, so heavy titles
+            // underrun and crackle (Forza Horizon is the known case). 60 ms is
+            // the common Proton fix; an app's own `env` in apps.toml overrides it.
+            ("PULSE_LATENCY_MSEC".to_string(), "60".to_string()),
             // Keep SDL/Proton on native Wayland instead of falling back to X11.
             ("SDL_VIDEODRIVER".to_string(), "wayland".to_string()),
             ("PROTON_ENABLE_WAYLAND".to_string(), "1".to_string()),
