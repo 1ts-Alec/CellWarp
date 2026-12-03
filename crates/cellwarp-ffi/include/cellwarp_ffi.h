@@ -70,6 +70,9 @@ typedef struct CwVideoConfig {
     uint16_t fps;
     uint32_t bitrate_kbps;
     uint16_t max_datagram_payload;
+    /* Offer: request HDR10 (BT.2020 + PQ, HEVC Main10; only honoured when
+     * CwSessionInfo.hdr_capable). Accept: the stream actually is HDR10. */
+    bool hdr;
 } CwVideoConfig;
 
 typedef struct CwWarpConfig {
@@ -146,6 +149,7 @@ typedef struct CwSessionInfo {
     bool can_launch_apps;
     uint32_t linger_secs; /* 0 = ends on disconnect, UINT32_MAX = until ended */
     CwAppStatus app;
+    bool hdr_capable; /* host can stream HDR10 (false on pre-v3 hosts) */
 } CwSessionInfo;
 
 typedef struct CwAppEntry {
@@ -342,6 +346,16 @@ CwStatus cw_session_offer_virtual_output(
     uint16_t *out_width,
     uint16_t *out_height,
     uint32_t *out_refresh_mhz);
+
+/* Change the running stream: resolution, fps (up to 240), starting bitrate,
+ * or HDR on/off. Size/fps/bitrate changes apply in place (new IDR); toggling
+ * HDR restarts the encoder, so expect a new VPS/SPS/PPS + IDR with different
+ * colour metadata. out_accepted receives what the host actually applied. */
+CwStatus cw_session_reoffer_video(
+    CwSession *session,
+    const CwVideoConfig *video,
+    uint32_t timeout_ms,
+    CwVideoConfig *out_accepted);
 
 /* Next host notification within timeout_ms, or CW_STATUS_NO_DATA. */
 CwStatus cw_session_poll_event(

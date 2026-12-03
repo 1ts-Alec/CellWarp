@@ -389,6 +389,11 @@ pub struct ScreamConfig {
     pub fps_step_down_30_kbps: u32,
     pub fps_step_up_40_kbps: u32,
     pub fps_step_up_60_kbps: u32,
+    /// Above-60 fps (the client's requested rate, e.g. 90/120) is only kept
+    /// above this total rate; below it the stream steps down to 60.
+    pub fps_step_down_60_kbps: u32,
+    /// Step back up from 60 to the requested high rate at/above this rate.
+    pub fps_step_up_high_kbps: u32,
     pub step_down_hold_ms: u64,
     pub step_up_hold_ms: u64,
     pub enable_dynamic_fps: bool,
@@ -407,6 +412,8 @@ impl Default for ScreamConfig {
             fps_step_down_30_kbps: 1_200,
             fps_step_up_40_kbps: 1_550,
             fps_step_up_60_kbps: 2_200,
+            fps_step_down_60_kbps: 4_000,
+            fps_step_up_high_kbps: 5_000,
             step_down_hold_ms: 1_500,
             step_up_hold_ms: 4_000,
             enable_dynamic_fps: true,
@@ -529,6 +536,20 @@ impl ScreamCongestionController {
     /// drain faster than one round trip, so reacting to every 25 ms feedback
     /// compounds several cuts for one congestion event (seen as 7 → 1.7 Mbps
     /// oscillation at 200 ms RTT on `cellular-rtt-step`).
+    /// Apply a client's mid-stream re-offer: `fps` becomes the top of the
+    /// frame-rate ladder (and the current rate), and an offered bitrate
+    /// becomes the new target the controller adapts from.
+    pub fn reconfigure(&mut self, fps: u16, bitrate_kbps: Option<u32>) {
+        let fps = fps.clamp(1, 240);
+        self.config.initial_fps = fps;
+        self.current_fps = if self.config.enable_dynamic_fps { quantize_fps(fps) } else { fps };
+        self.pending_fps = None;
+        if let Some(kbps) = bitrate_kbps {
+            self.config.initial_bitrate_kbps = kbps;
+            self.target_total_kbps = f64::from(kbps.clamp(self.floor_kbps, self.config.max_bitrate_kbps));
+        }
+    }
+
     pub fn set_rtt_ms(&mut self, rtt_ms: u64) {
         self.rtt_ms = rtt_ms.clamp(1, 2_000);
     }
@@ -675,8 +696,19 @@ impl ScreamCongestionController {
             && qdelay_us < self.config.qdelay_target_us.saturating_mul(2);
         let severe_qdelay = qdelay_us >= self.config.qdelay_target_us.saturating_mul(3);
         let desired = match self.current_fps {
+            f if f > 60 => {
+                if total_kbps < self.config.fps_step_down_40_kbps {
+                    40
+                } else if total_kbps < self.config.fps_step_down_60_kbps {
+                    60
+                } else {
+                    f
+                }
+            }
             60 => {
-                if total_kbps < self.config.fps_step_down_30_kbps && severe_qdelay {
+                if cap_fps > 60 && total_kbps >= self.config.fps_step_up_high_kbps && step_up_qdelay_ok {
+                    cap_fps
+                } else if total_kbps < self.config.fps_step_down_30_kbps && severe_qdelay {
                     30
                 } else if total_kbps < self.config.fps_step_down_40_kbps {
                     40
@@ -718,7 +750,9 @@ impl ScreamCongestionController {
             // Ample headroom (>= 2x the step-up threshold, e.g. after a handover
             // to a slower but healthy cell): a shorter hold is safe because the
             // step-down threshold is far away.
-            let threshold = if desired >= 60 {
+            let threshold = if desired > 60 {
+                self.config.fps_step_up_high_kbps
+            } else if desired >= 60 {
                 self.config.fps_step_up_60_kbps
             } else {
                 self.config.fps_step_up_40_kbps
@@ -750,13 +784,17 @@ fn compute_media_bitrate(total_kbps: u32, min_kbps: u32, fec_overhead_ratio: f32
 }
 
 #[inline]
+/// Snap a requested rate onto the stepping ladder: 30 / 40 / 60, or the
+/// requested rate itself above 60 (90, 120, …, capped at 240) as the top step.
 fn quantize_fps(fps: u16) -> u16 {
     if fps <= 34 {
         30
     } else if fps <= 48 {
         40
-    } else {
+    } else if fps <= 64 {
         60
+    } else {
+        fps.min(240)
     }
 }
 
@@ -1051,4 +1089,28 @@ mod tests {
         cc.on_feedback(&fb(5_000, 2_000), 0.0, 14_000);
         assert_eq!(cc.floor_kbps(), 900);
     }
+
+    #[test]
+    fn high_fps_request_is_the_top_step() {
+        let mut cc = ScreamCongestionController::new(ScreamConfig {
+            initial_fps: 120,
+            initial_bitrate_kbps: 8_000,
+            max_bitrate_kbps: 20_000,
+            ..Default::default()
+        });
+        assert_eq!(cc.current_decision(0.0).target_fps, 120);
+        // A sustained collapse to ~2.5 Mbps steps 120 -> 60 (not straight to 40).
+        cc.target_total_kbps = 2_500.0;
+        for t in 0..40 {
+            cc.update_fps_step(2_500, 5_000, t * 100);
+        }
+        assert_eq!(cc.current_fps, 60);
+        // Ample rate on a clean link climbs back to the requested 120.
+        cc.qdelay_slow_us = 0.0;
+        for t in 40..200 {
+            cc.update_fps_step(12_000, 2_000, t * 100);
+        }
+        assert_eq!(cc.current_fps, 120);
+    }
+
 }

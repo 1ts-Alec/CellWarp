@@ -321,6 +321,66 @@ async fn phase5_headless_session_streams_game_over_resize_with_clean_isolation()
         "decoded geometry must follow the resized virtual output"
     );
 
+    // Phase C: switch the running stream to HDR10 mid-session. The host flips
+    // the compositor's output to BT.2020/PQ and restarts the encoder as Main10.
+    let hdr = ClientSession::negotiate_video(
+        &mut ctrl,
+        VideoStreamConfig {
+            pixel_format: PixelFormat::Hdr10,
+            ..resized
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(hdr.pixel_format, PixelFormat::Hdr10, "host must accept HDR10 on a headless session");
+    decoder.configure(&hdr).unwrap();
+    ctrl.send(&ControlMessage::RequestIdr { reason_code: 4 }).await.unwrap();
+    let mut decoded_hdr = 0u32;
+    let mut hdr_fmt = None;
+    let phase_c_deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < phase_c_deadline && decoded_hdr < 15 {
+        let Ok(Ok(bytes)) = tokio::time::timeout(Duration::from_millis(200), quic_conn.read_datagram()).await
+        else {
+            continue;
+        };
+        if bytes.first().copied() != Some(DatagramType::DownlinkVideoSlice as u8) {
+            continue;
+        }
+        let Ok((hdr_slice, payload)) = DownlinkVideoSliceHeader::split_from_wire_bytes(&bytes) else {
+            continue;
+        };
+        let now_us = start.elapsed().as_micros() as u32;
+        let Some(encoded) = reassembler.push_slice(hdr_slice, payload, now_us) else {
+            continue;
+        };
+        match decoder.decode(&encoded, now_us) {
+            Ok(Some(frame)) => {
+                decoded_hdr += 1;
+                hdr_fmt = Some(frame.meta.pixel_format);
+                let fb = reassembler.build_feedback(&frame.meta, false);
+                let _ = quic_conn.send_datagram(bytes::Bytes::copy_from_slice(fb.as_wire_bytes()));
+            }
+            Ok(None) => {}
+            Err(e) => panic!("decode failed after HDR switch: {e}"),
+        }
+    }
+    println!("[Phase5 PhaseC] decoded_hdr={decoded_hdr} format={hdr_fmt:?}");
+    assert!(decoded_hdr >= 8, "expected >=8 decoded HDR10 frames, got {decoded_hdr}");
+    assert_eq!(hdr_fmt, Some(PixelFormat::P010), "HDR10 stream must decode as 10-bit");
+
+    // Phase D: an in-place frame-rate / bitrate change (no restart) is accepted as offered.
+    let faster = ClientSession::negotiate_video(
+        &mut ctrl,
+        VideoStreamConfig {
+            fps: 120,
+            bitrate_kbps: 8_000,
+            ..hdr
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!((faster.fps, faster.bitrate_kbps, faster.pixel_format), (120, 8_000, PixelFormat::Hdr10));
+
     quic_conn.close(0u32.into(), b"done");
     drop(ctrl);
     let _ = tokio::time::timeout(Duration::from_secs(10), host_task).await;

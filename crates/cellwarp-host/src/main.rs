@@ -243,6 +243,26 @@ struct Args {
     #[arg(long, default_value_t = 10_000)]
     max_bitrate_kbps: u32,
 
+    /// Queuing delay (ms) the phone may report before SCReAM starts backing
+    /// off. Higher values ride through normal cellular delay jitter instead of
+    /// cutting the bitrate; the standing-queue and crash thresholds scale with it.
+    #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(5..=200))]
+    qdelay_target_ms: u32,
+
+    /// Refuse HDR10 requests from clients (stream SDR only).
+    #[arg(long)]
+    disable_hdr: bool,
+
+    /// HDR10 streams: luminance (cd/m²) SDR white maps to (desktop, X11 games,
+    /// untagged surfaces). 203 is the BT.2408 reference.
+    #[arg(long, default_value_t = 203.0)]
+    hdr_sdr_white_nits: f32,
+
+    /// HDR10 streams: peak luminance (cd/m²) advertised to games and written
+    /// into the stream's mastering-display / MaxCLL metadata.
+    #[arg(long, default_value_t = 1000.0)]
+    hdr_peak_nits: f32,
+
     /// Disable dynamic 60 -> 40 -> 30 fps stepping under bandwidth drops.
     #[arg(long)]
     disable_dynamic_fps: bool,
@@ -499,6 +519,7 @@ async fn main() -> anyhow::Result<()> {
         return tokio::task::spawn_blocking(move || run_admin_command(cmd)).await?;
     }
     let args = cli.serve;
+    cellwarp_host::encode::vaapi::set_hdr_peak_nits(args.hdr_peak_nits.round() as u32);
     let identity = DeviceIdentity::load_or_generate(&args.data_dir, "host")?;
     println!("Host certificate fingerprint: {}", identity.fingerprint);
     if args.print_fingerprint {
@@ -611,6 +632,7 @@ async fn main() -> anyhow::Result<()> {
             scream_config: ScreamConfig {
                 min_bitrate_kbps: args.min_bitrate_kbps,
                 max_bitrate_kbps: args.max_bitrate_kbps,
+                qdelay_target_us: args.qdelay_target_ms * 1_000,
                 initial_bitrate_kbps: args.bitrate_kbps,
                 initial_fps: args.fps,
                 enable_dynamic_fps: !args.disable_dynamic_fps,
@@ -637,6 +659,11 @@ async fn main() -> anyhow::Result<()> {
             trace_out: args.trace_out.clone(),
             trace_every: args.trace_every.max(1),
             stats_interval_ms: args.stats_interval,
+            hdr: cellwarp_host::HdrOptions {
+                enabled: !args.disable_hdr,
+                sdr_white_nits: args.hdr_sdr_white_nits.clamp(80.0, 1000.0),
+                peak_nits: args.hdr_peak_nits.clamp(100.0, 10_000.0),
+            },
         })
     };
 

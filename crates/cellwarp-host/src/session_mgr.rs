@@ -304,6 +304,29 @@ impl LiveSession {
         h.set_mode(mode)
     }
 
+    /// Whether this session can stream HDR10 (headless compositor only).
+    pub fn hdr_capable(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.headless.lock().expect("headless mutex").as_ref().is_some_and(HeadlessSession::hdr_capable)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    /// Switch the virtual output between SDR and HDR10; returns the applied HDR state.
+    #[cfg(target_os = "linux")]
+    pub fn set_color_mode(&self, hdr: bool, sdr_white_nits: f32, peak_nits: f32) -> Result<bool> {
+        let mut guard = self.headless.lock().expect("headless mutex");
+        match guard.as_mut() {
+            Some(h) => h.set_color_mode(hdr, sdr_white_nits, peak_nits),
+            None if !hdr => Ok(false),
+            None => Err(anyhow::anyhow!("no headless session")),
+        }
+    }
+
     /// Stop the app and the desktop (blocking).
     pub fn shutdown(&self) {
         #[cfg(target_os = "linux")]

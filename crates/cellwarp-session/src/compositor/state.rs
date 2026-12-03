@@ -21,7 +21,7 @@ use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::element::surface::{
     render_elements_from_surface_tree, WaylandSurfaceRenderElement,
 };
-use smithay::backend::renderer::element::Kind;
+use smithay::backend::renderer::element::{Element, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::{draw_render_elements, on_commit_buffer_handler};
 use smithay::backend::renderer::{Bind, Color32F, Frame, ImportDma, Renderer};
@@ -83,6 +83,8 @@ pub const OUTPUT_NAME: &str = "CELLWARP-1";
 
 /// `DRM_FORMAT_XRGB8888` as a little-endian fourcc.
 const DRM_FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
+/// `DRM_FORMAT_XRGB2101010` (HDR10 output: BT.2020 primaries, PQ-encoded).
+const DRM_FORMAT_XRGB2101010: u32 = u32::from_le_bytes(*b"XR30");
 
 /// Per-client data attached to every Wayland client of this compositor.
 pub struct ClientState {
@@ -131,6 +133,7 @@ pub struct HeadlessState {
     #[allow(dead_code)]
     pub(crate) viewporter_state: ViewporterState,
     pub(crate) dmabuf_state: DmabufState,
+    pub(crate) color: crate::compositor::color::ColorState,
     pub(crate) output: Output,
     pub(crate) seat: Seat<Self>,
     pub(crate) renderer: GlesRenderer,
@@ -213,10 +216,11 @@ impl HeadlessState {
     /// Re-allocate the swapchain for a new output size.
     fn reallocate_swapchain(&mut self, width: u32, height: u32) -> Result<(), String> {
         self.slots.clear();
+        let fourcc = if self.color.is_hdr() { Fourcc::Xrgb2101010 } else { Fourcc::Xrgb8888 };
         for _ in 0..self.swapchain_depth.max(2) {
             let buffer = self
                 .allocator
-                .create_buffer(width, height, Fourcc::Xrgb8888, &[Modifier::Linear])
+                .create_buffer(width, height, fourcc, &[Modifier::Linear])
                 .map_err(|e| format!("gbm_bo allocation failed: {e}"))?;
             let dmabuf = buffer
                 .export()
@@ -445,6 +449,20 @@ impl HeadlessState {
         }
 
         self.elements = elements.len();
+        let roots: Vec<WlSurface> = self
+            .popups
+            .iter()
+            .map(|(p, _)| p.wl_surface().clone())
+            .chain(self.x11_surfaces.iter().filter_map(|w| w.wl_surface()))
+            .chain(self.toplevels.iter().map(|t| t.wl_surface().clone()))
+            .collect();
+        let by_id = self.color.selections_for(&roots);
+        let default_sel = self.color.selection(&crate::compositor::color::ImageDesc::srgb());
+        let selections: Vec<_> = elements
+            .iter()
+            .map(|e| by_id.get(e.id()).cloned().unwrap_or_else(|| default_sel.clone()))
+            .collect();
+        let frame_fourcc = if self.color.is_hdr() { DRM_FORMAT_XRGB2101010 } else { DRM_FORMAT_XRGB8888 };
         let slot = &mut self.slots[index];
         let render_start_mono_us = cellwarp_telemetry::monotonic_us();
         let render_start = Instant::now();
@@ -467,10 +485,29 @@ impl HeadlessState {
                 tracing::warn!("failed to clear compositor frame: {e}");
                 return;
             }
-            if let Err(e) = draw_render_elements(&mut frame, 1.0, &elements, &damage) {
-                tracing::warn!("failed to draw compositor scene: {e}");
-                return;
+            // Colour-convert each surface to the output (SDR sRGB or HDR10
+            // PQ). The shader override is per frame, so draw consecutive runs
+            // of elements sharing a conversion, back-most run first; each run
+            // still gets smithay's front-to-back occlusion culling.
+            let mut start = 0;
+            let mut runs = Vec::new();
+            for i in 1..=elements.len() {
+                if i == elements.len() || selections[i] != selections[start] {
+                    runs.push(start..i);
+                    start = i;
+                }
             }
+            for run in runs.into_iter().rev() {
+                match selections[run.start].as_ref().and_then(|sel| self.color.program_for(sel)) {
+                    Some((program, uniforms)) => frame.override_default_tex_program(program, uniforms),
+                    None => frame.clear_tex_program_override(),
+                }
+                if let Err(e) = draw_render_elements(&mut frame, 1.0, &elements[run], &damage) {
+                    tracing::warn!("failed to draw compositor scene: {e}");
+                    return;
+                }
+            }
+            frame.clear_tex_program_override();
             match frame.finish() {
                 Ok(sync) => {
                     // Production stays asynchronous (implicit dma-buf fencing
@@ -514,7 +551,7 @@ impl HeadlessState {
         let output_frame = OutputFrame::new(
             u32::from(self.applied.width),
             u32::from(self.applied.height),
-            DRM_FORMAT_XRGB8888,
+            frame_fourcc,
             slot.modifier,
             planes,
             Instant::now(),
@@ -744,6 +781,18 @@ impl HeadlessState {
                 let _ = reply.send(self.apply_mode(mode));
             }
             CompositorCommand::InjectHid(events) => self.inject_hid(&events),
+            CompositorCommand::SetColorMode { hdr, sdr_white_nits, peak_nits, reply } => {
+                let result = if hdr && !self.color.hdr_capable() {
+                    Err("HDR is unavailable: the colour conversion shader did not compile".to_string())
+                } else if self.color.set_output(hdr, sdr_white_nits, peak_nits) {
+                    tracing::info!(hdr, sdr_white_nits, peak_nits, "virtual output colour mode changed");
+                    self.reallocate_swapchain(u32::from(self.applied.width), u32::from(self.applied.height))
+                        .map(|_| self.color.is_hdr())
+                } else {
+                    Ok(self.color.is_hdr())
+                };
+                let _ = reply.send(result);
+            }
             CompositorCommand::Stop => {
                 self.running = false;
                 self.sync_status();
@@ -838,6 +887,7 @@ impl CompositorHandler for HeadlessState {
     fn commit(&mut self, surface: &WlSurface) {
         self.commits += 1;
         on_commit_buffer_handler::<Self>(surface);
+        crate::compositor::color::on_commit(surface);
     }
 }
 
@@ -1213,7 +1263,8 @@ pub fn run_compositor(
         .map_err(|e| CompositorError::Startup(format!("failed to create Wayland display: {e}")))?;
     let dh = display.handle();
 
-    let (renderer, allocator) = create_renderer(&config.drm_device)?;
+    let (mut renderer, allocator) = create_renderer(&config.drm_device)?;
+    let color = crate::compositor::color::ColorState::new(&dh, &mut renderer);
 
     let compositor_state = CompositorState::new::<HeadlessState>(&dh);
     let xdg_shell_state = XdgShellState::new::<HeadlessState>(&dh);
@@ -1298,6 +1349,7 @@ pub fn run_compositor(
         xwayland_shell_state,
         viewporter_state,
         dmabuf_state,
+        color,
         output,
         seat,
         renderer,
@@ -1449,6 +1501,7 @@ pub fn run_compositor(
     let startup = StartupInfo {
         mode: applied,
         x11_display: state.x11_display,
+        hdr_capable: state.color.hdr_capable(),
     };
     if ready_tx.send(Ok(startup)).is_err() {
         return Err(CompositorError::Startup(
@@ -1470,6 +1523,7 @@ pub fn run_compositor(
         if let Err(e) = display.dispatch_clients(state) {
             tracing::warn!("Wayland client dispatch failed: {e}");
         }
+        state.color.flush_deferred();
         if let Err(e) = display.flush_clients() {
             tracing::warn!("Wayland client flush failed: {e}");
         }

@@ -31,7 +31,7 @@ use cellwarp_protocol::fec::AdaptiveFecPolicy;
 use cellwarp_protocol::input::AntiDeadzoneConfig;
 use cellwarp_protocol::scream::{ScreamConfig, ScreamCongestionController};
 use cellwarp_protocol::video::{
-    overscan_dimensions, overscan_uv_margin, VideoStreamConfig, WarpStreamConfig,
+    overscan_dimensions, overscan_uv_margin, PixelFormat, VideoStreamConfig, WarpStreamConfig,
 };
 use cellwarp_protocol::wire::{
     DatagramType, UplinkFeedbackDatagram, UplinkHidDatagram, UplinkNetworkFeedbackDatagram,
@@ -127,6 +127,25 @@ pub struct HostVideoOptions {
     pub trace_every: u32,
     /// Periodic stats log interval in milliseconds (`0` = disabled).
     pub stats_interval_ms: u64,
+    /// HDR10 streaming (headless capture only).
+    pub hdr: HdrOptions,
+}
+
+/// Host-side HDR10 settings.
+#[derive(Copy, Clone, Debug)]
+pub struct HdrOptions {
+    /// Allow clients to request [`PixelFormat::Hdr10`].
+    pub enabled: bool,
+    /// Where SDR white (untagged / X11 windows) sits in the HDR stream (cd/m²).
+    pub sdr_white_nits: f32,
+    /// Peak luminance advertised to games and in the stream's HDR metadata (cd/m²).
+    pub peak_nits: f32,
+}
+
+impl Default for HdrOptions {
+    fn default() -> Self {
+        Self { enabled: true, sdr_white_nits: 203.0, peak_nits: 1000.0 }
+    }
 }
 
 impl Default for HostVideoOptions {
@@ -148,6 +167,7 @@ impl Default for HostVideoOptions {
             trace_out: None,
             trace_every: 1,
             stats_interval_ms: 0,
+            hdr: HdrOptions::default(),
         }
     }
 }
@@ -569,6 +589,9 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
     let stats_epoch = binding.epoch;
     let client_name = Arc::new(Mutex::new(String::new()));
     let ctrl_client_name = client_name.clone();
+    // Protocol version from ClientHello: gates fields older clients can't decode.
+    let client_version = Arc::new(std::sync::atomic::AtomicU8::new(1));
+    let ctrl_client_version = client_version.clone();
 
     #[cfg(target_os = "linux")]
     let headless_mailbox: Option<Arc<SingleSlotMailbox<DmaBufFrame>>> = live.mailbox();
@@ -612,7 +635,14 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
         can_launch_apps: live.can_launch_apps(),
         linger_secs: binding.linger_secs,
         app: AppStatus::default(),
+        hdr_capable: None,
     };
+    #[cfg(target_os = "linux")]
+    let session_hdr_capable = video_opts.as_ref().is_some_and(|o| {
+        o.hdr.enabled && o.capture_mode == CaptureMode::HeadlessCompositor && live.hdr_capable()
+    });
+    #[cfg(not(target_os = "linux"))]
+    let session_hdr_capable = false;
     #[cfg(target_os = "linux")]
     let ctrl_headless_mailbox = headless_mailbox.clone();
     #[cfg(target_os = "linux")]
@@ -674,6 +704,7 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
                         if let Ok(mut n) = ctrl_client_name.lock() {
                             *n = client_name.clone();
                         }
+                        ctrl_client_version.store(protocol_version, Ordering::Release);
                         Some(ControlMessage::ServerHello {
                             protocol_version: PROTOCOL_VERSION,
                             max_datagram_payload: max_video_payload,
@@ -884,6 +915,11 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
                             warn!("received VideoOffer while host --capture=none");
                             continue;
                         }
+                        let mut offer = offer;
+                        if offer.pixel_format.is_hdr() && !session_hdr_capable {
+                            info!("client asked for HDR10 but this host/session can't; streaming SDR");
+                            offer.pixel_format = PixelFormat::Nv12;
+                        }
                         last_video_offer = Some(offer);
                         // A headless session owns the virtual output: size it to
                         // the client's request (keeping the current refresh rate,
@@ -935,11 +971,50 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
                             }
                         }
                         if let Some(accepted) = resized_in_place {
-                            info!(width = accepted.width, height = accepted.height, "applied client re-offer in place");
+                            // Frame-rate / bitrate changes take effect in the running
+                            // rate controller (the encoder follows its decisions).
+                            if let Some(nc) = ctrl_net_ctrl.lock().expect("net_ctrl mutex").as_mut() {
+                                nc.scream.reconfigure(
+                                    accepted.fps,
+                                    (offer.bitrate_kbps > 0).then_some(accepted.bitrate_kbps),
+                                );
+                            }
+                            if let Some(active) = active_video.as_mut() {
+                                active.accepted_config = accepted;
+                            }
+                            info!(
+                                width = accepted.width,
+                                height = accepted.height,
+                                fps = accepted.fps,
+                                bitrate_kbps = accepted.bitrate_kbps,
+                                "applied client re-offer in place"
+                            );
                             ctrl_idr_req.store(true, Ordering::Release);
                             ControlMessage::VideoAccept(accepted)
                         } else {
                             stop_video(&mut active_video, &active_adapt_shared, &mut next_frame_id);
+                            // Switch the virtual output between SDR and HDR10 before
+                            // the new encoder starts consuming its frames.
+                            if opts.capture_mode == CaptureMode::HeadlessCompositor {
+                                let want_hdr = offer.pixel_format.is_hdr();
+                                let l = ctrl_live.clone();
+                                let hdr = opts.hdr;
+                                let applied = tokio::task::spawn_blocking(move || {
+                                    l.set_color_mode(want_hdr, hdr.sdr_white_nits, hdr.peak_nits)
+                                })
+                                .await;
+                                match applied {
+                                    Ok(Ok(on)) if on != want_hdr => offer.pixel_format = PixelFormat::Nv12,
+                                    Ok(Ok(_)) => {}
+                                    Ok(Err(e)) => {
+                                        warn!("failed to switch virtual output colour mode: {e:#}");
+                                        if want_hdr {
+                                            offer.pixel_format = PixelFormat::Nv12;
+                                        }
+                                    }
+                                    Err(e) => warn!("colour mode task failed: {e}"),
+                                }
+                            }
                             match start_video_pipeline(
                                 opts,
                                 offer,
@@ -1102,8 +1177,11 @@ pub async fn serve_bound_session<G: VirtualGamepad>(
                     let app = tokio::task::spawn_blocking(move || l.app_status())
                         .await
                         .unwrap_or_default();
+                    let v3 = ctrl_client_version.load(Ordering::Acquire)
+                        >= cellwarp_protocol::control::SESSION_INFO_HDR_MIN_VERSION;
                     ControlMessage::SessionInfo(SessionInfo {
                         app,
+                        hdr_capable: v3.then_some(session_hdr_capable),
                         ..session_info_base.clone()
                     })
                 }

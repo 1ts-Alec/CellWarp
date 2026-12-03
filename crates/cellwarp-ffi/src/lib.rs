@@ -95,6 +95,9 @@ pub struct CwVideoConfig {
     pub bitrate_kbps: u32,
     /// Populated on output from `ServerHello.max_datagram_payload` (ignored in offers).
     pub max_datagram_payload: u16,
+    /// Offer: request HDR10 (honoured only when [`CwSessionInfo::hdr_capable`]).
+    /// Accept: the stream is HDR10 (BT.2020 + PQ, HEVC Main10).
+    pub hdr: bool,
 }
 
 impl CwVideoConfig {
@@ -102,7 +105,7 @@ impl CwVideoConfig {
         let codec = VideoCodec::try_from(self.codec).map_err(|_| CwStatus::ProtocolError)?;
         Ok(VideoStreamConfig {
             codec,
-            pixel_format: PixelFormat::Nv12,
+            pixel_format: if self.hdr { PixelFormat::Hdr10 } else { PixelFormat::Nv12 },
             width: self.width,
             height: self.height,
             fps: self.fps,
@@ -120,6 +123,7 @@ impl CwVideoConfig {
             fps: cfg.fps,
             bitrate_kbps: cfg.bitrate_kbps,
             max_datagram_payload,
+            hdr: cfg.pixel_format.is_hdr(),
         }
     }
 }
@@ -326,6 +330,8 @@ pub struct CwSessionInfo {
     /// (`0` = ends on disconnect, `UINT32_MAX` = until ended).
     pub linger_secs: u32,
     pub app: CwAppStatus,
+    /// The host can stream HDR10 (`false` when talking to a pre-v3 host).
+    pub hdr_capable: bool,
 }
 
 /// One catalog entry from [`cw_session_list_apps`].
@@ -1308,6 +1314,7 @@ pub unsafe extern "C" fn cw_session_query(
             can_launch_apps: info.can_launch_apps,
             linger_secs: info.linger_secs,
             app: CwAppStatus::from_status(&info.app),
+            hdr_capable: info.hdr_capable.unwrap_or(false),
         };
         Ok(())
     }))
@@ -1584,6 +1591,38 @@ pub unsafe extern "C" fn cw_session_offer_virtual_output(
             *out_height = height;
             *out_refresh_mhz = refresh_mhz;
         }
+        Ok(())
+    }))
+}
+
+/// Change the running stream mid-session: resolution, fps (up to 240),
+/// starting bitrate, or HDR on/off. Size/fps/bitrate apply in place (the host
+/// forces an IDR); toggling HDR restarts the host encoder, so the next IDR
+/// carries a new VPS/SPS/PPS with different colour metadata. The host's
+/// `VideoAccept` (what it actually applied) is written to `out_accepted`.
+///
+/// # Safety
+/// `session`, `video`, and `out_accepted` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn cw_session_reoffer_video(
+    session: *mut CwSession,
+    video: *const CwVideoConfig,
+    timeout_ms: u32,
+    out_accepted: *mut CwVideoConfig,
+) -> CwStatus {
+    guard_ffi(AssertUnwindSafe(|| {
+        if session.is_null() || video.is_null() || out_accepted.is_null() {
+            return Err(CwStatus::NullPointer);
+        }
+        let offer = (*video).to_protocol()?;
+        let max_payload = (*video).max_datagram_payload;
+        let reply = (*session).request(Some(ControlMessage::VideoOffer(offer)), timeout_ms, |m| {
+            matches!(m, ControlMessage::VideoAccept(_))
+        })?;
+        let ControlMessage::VideoAccept(accepted) = reply else {
+            return Err(CwStatus::ClientError);
+        };
+        *out_accepted = CwVideoConfig::from_protocol(accepted, max_payload);
         Ok(())
     }))
 }
@@ -2170,8 +2209,9 @@ mod tests {
         assert_eq!(offset_of!(CwAppStatus, state), 8);
         assert_eq!(offset_of!(CwAppStatus, pid), 12);
         assert_eq!(offset_of!(CwAppStatus, message), 24);
-        assert_eq!(size_of::<CwSessionInfo>(), 40);
+        assert_eq!(size_of::<CwSessionInfo>(), 48);
         assert_eq!(offset_of!(CwSessionInfo, app), 8);
+        assert_eq!(offset_of!(CwSessionInfo, hdr_capable), 40);
         assert_eq!(size_of::<CwSessionEvent>(), 56);
         assert_eq!(offset_of!(CwSessionEvent, app), 8);
         assert_eq!(offset_of!(CwSessionEvent, target_fps), 40);
@@ -2185,6 +2225,7 @@ mod tests {
         assert_eq!(offset_of!(CwAppCover, data_ptr), 16);
         assert_eq!(size_of::<CwSessionConfig>(), 80);
         assert_eq!(size_of::<CwVideoConfig>(), 16);
+        assert_eq!(offset_of!(CwVideoConfig, hdr), 14);
         assert_eq!(size_of::<CwWarpConfig>(), 10);
         assert_eq!(size_of::<CwAudioConfig>(), 12);
         assert_eq!(offset_of!(CwAudioConfig, sample_rate_hz), 4);
@@ -2317,6 +2358,7 @@ mod tests {
             fps: 60,
             bitrate_kbps: 2500,
             max_datagram_payload: 1180,
+            hdr: false,
         };
         let warp_cfg = CwWarpConfig {
             enabled: true,
@@ -2613,6 +2655,7 @@ mod tests {
                 fps: 60,
                 bitrate_kbps: 2500,
                 max_datagram_payload: 0,
+                hdr: false,
             },
             warp: CwWarpConfig {
                 enabled: true,

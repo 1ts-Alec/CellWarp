@@ -18,6 +18,87 @@ pub struct HevcHeaderParams {
     pub level_idc: u8,
     pub fps: u16,
     pub pic_init_qp: u8,
+    /// HDR10 signalling (BT.2020 + PQ VUI, mastering/CLL SEI); `None` = SDR BT.709.
+    pub hdr: Option<HdrMetadata>,
+}
+
+/// HDR10 static metadata carried in SEI on every IDR.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct HdrMetadata {
+    /// Mastering display peak luminance (cd/m²).
+    pub max_mastering_nits: u32,
+    /// Mastering display black level (units of 0.0001 cd/m²).
+    pub min_mastering_ten_thousandths: u32,
+    /// MaxCLL (cd/m²).
+    pub max_cll: u16,
+    /// MaxFALL (cd/m²).
+    pub max_fall: u16,
+}
+
+impl HdrMetadata {
+    /// Metadata for an output targeting `peak_nits` (phone OLED class by default).
+    pub fn for_peak(peak_nits: u32) -> Self {
+        let peak = peak_nits.clamp(100, 10_000);
+        Self {
+            max_mastering_nits: peak,
+            min_mastering_ten_thousandths: 50,
+            max_cll: peak as u16,
+            max_fall: (peak / 2).max(1) as u16,
+        }
+    }
+}
+
+/// Build an Annex-B prefix SEI (NAL type `39`) with `mastering_display_colour_volume`
+/// (Display P3 primaries, D65) and `content_light_level_info`.
+pub fn pack_hdr_sei(meta: &HdrMetadata) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    // mastering_display_colour_volume: primaries in G, B, R order, 0.00002 units.
+    w.write_bits(137, 8);
+    w.write_bits(24, 8);
+    for (x, y) in [(13_250u32, 34_500u32), (7_500, 3_000), (34_000, 16_000)] {
+        w.write_bits(x, 16);
+        w.write_bits(y, 16);
+    }
+    w.write_bits(15_635, 16); // white point x (D65)
+    w.write_bits(16_450, 16); // white point y
+    w.write_bits(meta.max_mastering_nits.saturating_mul(10_000), 32);
+    w.write_bits(meta.min_mastering_ten_thousandths, 32);
+    // content_light_level_info.
+    w.write_bits(144, 8);
+    w.write_bits(4, 8);
+    w.write_bits(u32::from(meta.max_cll), 16);
+    w.write_bits(u32::from(meta.max_fall), 16);
+    let rbsp = w.write_rbsp_trailing_bits();
+    wrap_annex_b_nal(39, &rbsp)
+}
+
+/// Insert `sei` before the first VCL NAL (types 0..=31) of an Annex-B access unit.
+pub fn insert_before_first_vcl(bitstream: &[u8], sei: &[u8]) -> Vec<u8> {
+    let mut i = 0;
+    while i + 3 < bitstream.len() {
+        let three = bitstream[i] == 0 && bitstream[i + 1] == 0 && bitstream[i + 2] == 1;
+        let four = i + 4 < bitstream.len()
+            && bitstream[i] == 0
+            && bitstream[i + 1] == 0
+            && bitstream[i + 2] == 0
+            && bitstream[i + 3] == 1;
+        if three || four {
+            let hdr = i + if four { 4 } else { 3 };
+            if hdr < bitstream.len() && (bitstream[hdr] >> 1) & 0x3F <= 31 {
+                let mut out = Vec::with_capacity(bitstream.len() + sei.len());
+                out.extend_from_slice(&bitstream[..i]);
+                out.extend_from_slice(sei);
+                out.extend_from_slice(&bitstream[i..]);
+                return out;
+            }
+            i = hdr;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = sei.to_vec();
+    out.extend_from_slice(bitstream);
+    out
 }
 
 impl HevcHeaderParams {
@@ -228,9 +309,15 @@ pub fn pack_sps(params: &HevcHeaderParams) -> Vec<u8> {
     w.write_bits(5, 3); // video_format = unspecified
     w.write_bit(0); // video_full_range_flag = limited (matches VAAPI VPP default)
     w.write_bit(1); // colour_description_present_flag
-    w.write_bits(1, 8); // colour_primaries = BT.709
-    w.write_bits(1, 8); // transfer_characteristics = BT.709
-    w.write_bits(1, 8); // matrix_coeffs = BT.709
+    if params.hdr.is_some() {
+        w.write_bits(9, 8); // colour_primaries = BT.2020
+        w.write_bits(16, 8); // transfer_characteristics = SMPTE ST 2084 (PQ)
+        w.write_bits(9, 8); // matrix_coeffs = BT.2020 non-constant luminance
+    } else {
+        w.write_bits(1, 8); // colour_primaries = BT.709
+        w.write_bits(1, 8); // transfer_characteristics = BT.709
+        w.write_bits(1, 8); // matrix_coeffs = BT.709
+    }
     w.write_bit(0); // chroma_loc_info_present_flag
     w.write_bit(0); // neutral_chroma_indication_flag
     w.write_bit(0); // field_seq_flag
@@ -389,6 +476,7 @@ mod tests {
     #[test]
     fn packed_hevc_headers_produce_valid_annex_b_nals_and_emulation_prevention() {
         let params = HevcHeaderParams {
+            hdr: None,
             coded_width: 1920,
             coded_height: 1088,
             display_width: 1920,

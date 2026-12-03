@@ -372,6 +372,7 @@ async fn phase3_scream_throttles_owd_and_steps_fps_without_bufferbloat_stall() {
             step_down_hold_ms: 400,
             step_up_hold_ms: 550,
             enable_dynamic_fps: true,
+            ..Default::default()
         },
         audio_mode: AudioCaptureMode::None,
         audio_bitrate_kbps: 48,

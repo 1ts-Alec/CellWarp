@@ -16,6 +16,7 @@
 //! * `zwlr_output_manager_v1` is served so `wlr-randr` (and future clients) can
 //!   observe the virtual output and its mode changes.
 
+pub mod color;
 mod focus;
 mod output_mgmt;
 mod state;
@@ -102,6 +103,15 @@ pub enum CompositorCommand {
     },
     /// Inject raw keyboard/pointer events into the compositor's own seat.
     InjectHid(Vec<HidEvent>),
+    /// Switch the virtual output between SDR (sRGB, `XRGB8888` frames) and
+    /// HDR10 (BT.2020 + PQ, `XRGB2101010` frames). Replies with the HDR state
+    /// actually applied.
+    SetColorMode {
+        hdr: bool,
+        sdr_white_nits: f32,
+        peak_nits: f32,
+        reply: std_mpsc::SyncSender<Result<bool, String>>,
+    },
     /// Shut the event loop down.
     Stop,
 }
@@ -206,6 +216,7 @@ pub struct HeadlessCompositor {
     wayland_socket: PathBuf,
     x11_display: Option<u32>,
     initial_mode: AppliedMode,
+    hdr_capable: bool,
 }
 
 impl HeadlessCompositor {
@@ -276,7 +287,25 @@ impl HeadlessCompositor {
             wayland_socket: socket_path,
             x11_display: started.x11_display,
             initial_mode: started.mode,
+            hdr_capable: started.hdr_capable,
         })
+    }
+
+    /// Whether this compositor can produce HDR10 output.
+    pub fn hdr_capable(&self) -> bool {
+        self.hdr_capable
+    }
+
+    /// Switch the output between SDR and HDR10 (BT.2020 + PQ, 10-bit frames).
+    /// Returns the HDR state actually applied.
+    pub fn set_color_mode(&self, hdr: bool, sdr_white_nits: f32, peak_nits: f32) -> Result<bool, CompositorError> {
+        let (reply, rx) = std_mpsc::sync_channel(1);
+        self.commands
+            .send(CompositorCommand::SetColorMode { hdr, sdr_white_nits, peak_nits, reply })
+            .map_err(|_| CompositorError::Stopped)?;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| CompositorError::Stopped)?
+            .map_err(CompositorError::InvalidMode)
     }
 
     /// Wayland socket this compositor is listening on.
@@ -356,6 +385,7 @@ impl Drop for HeadlessCompositor {
 pub struct StartupInfo {
     pub mode: AppliedMode,
     pub x11_display: Option<u32>,
+    pub hdr_capable: bool,
 }
 
 /// Swapchain slot in-flight bookkeeping shared with the encoder pipeline.

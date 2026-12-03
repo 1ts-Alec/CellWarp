@@ -13,7 +13,7 @@ use crate::ProtocolError;
 /// * `2` — Phase 7 host: ACK-driven RPS recovery (`VIDEO_FLAG_RECOVERY`,
 ///   `FEEDBACK_FLAG_REF_CLEAN`), persistent sessions, pairing, and app launching.
 ///   All v2 additions are new flags/messages, so v1 peers keep working.
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 3;
 
 /// Oldest peer protocol version this build still interoperates with.
 pub const MIN_COMPATIBLE_PROTOCOL_VERSION: u8 = 1;

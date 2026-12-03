@@ -30,8 +30,25 @@ impl TryFrom<u8> for VideoCodec {
 pub enum PixelFormat {
     /// 8-bit 4:2:0 YUV (`NV12`).
     Nv12 = 1,
-    /// 10-bit 4:2:0 YUV (`P010`).
+    /// 10-bit 4:2:0 YUV (`P010`), SDR (BT.709).
     P010 = 2,
+    /// HDR10: 10-bit 4:2:0 YUV (`P010`) carrying BT.2020 primaries, the
+    /// SMPTE ST 2084 (PQ) transfer function and BT.2020 non-constant-luminance
+    /// YCbCr (limited range). The host composites in PQ and signals it in the
+    /// HEVC VUI plus mastering-display / content-light-level SEI.
+    Hdr10 = 3,
+}
+
+impl PixelFormat {
+    /// `true` for 10-bit formats (HEVC Main10).
+    pub fn is_10bit(self) -> bool {
+        matches!(self, Self::P010 | Self::Hdr10)
+    }
+
+    /// `true` when the stream is HDR (BT.2100 PQ).
+    pub fn is_hdr(self) -> bool {
+        matches!(self, Self::Hdr10)
+    }
 }
 
 impl TryFrom<u8> for PixelFormat {
@@ -41,6 +58,7 @@ impl TryFrom<u8> for PixelFormat {
         match value {
             1 => Ok(Self::Nv12),
             2 => Ok(Self::P010),
+            3 => Ok(Self::Hdr10),
             _ => Err(ProtocolError::InvalidControlFrame("unknown pixel format")),
         }
     }

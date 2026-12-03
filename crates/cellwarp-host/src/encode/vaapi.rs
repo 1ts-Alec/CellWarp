@@ -29,7 +29,8 @@ use tracing::{debug, info};
 
 use crate::capture::{DmaBufFrame, DmaBufPlane};
 use crate::encode::hevc_headers::{
-    pack_pps, pack_slice_header_rps, pack_sps, pack_vps, HevcHeaderParams,
+    insert_before_first_vcl, pack_hdr_sei, pack_pps, pack_slice_header_rps, pack_sps, pack_vps,
+    HdrMetadata, HevcHeaderParams,
 };
 
 /// Compute target compressed frame size (bytes) from target bitrate and frame rate.
@@ -87,6 +88,16 @@ const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 const DRM_FORMAT_XBGR8888: u32 = u32::from_le_bytes(*b"XB24");
 const DRM_FORMAT_ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
 const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+const DRM_FORMAT_XRGB2101010: u32 = u32::from_le_bytes(*b"XR30");
+const DRM_FORMAT_ARGB2101010: u32 = u32::from_le_bytes(*b"AR30");
+
+/// Peak luminance (cd/m²) written into HDR10 mastering / CLL SEI.
+static HDR_PEAK_NITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+
+/// Set the peak luminance advertised in HDR10 SEI for encoders created afterwards.
+pub fn set_hdr_peak_nits(nits: u32) {
+    HDR_PEAK_NITS.store(nits.clamp(100, 10_000), std::sync::atomic::Ordering::Relaxed);
+}
 const DRM_FORMAT_P010: u32 = u32::from_le_bytes(*b"P010");
 
 fn va_check(status: VAStatus, op: &str) -> Result<(), EncodeError> {
@@ -117,6 +128,8 @@ fn drm_fourcc_to_va_fourcc(drm_fourcc: u32) -> Result<(u32, u32), EncodeError> {
         DRM_FORMAT_XBGR8888 => Ok((VA_FOURCC_RGBX, VA_RT_FORMAT_RGB32)),
         DRM_FORMAT_ABGR8888 => Ok((VA_FOURCC_RGBA, VA_RT_FORMAT_RGB32)),
         DRM_FORMAT_NV12 => Ok((VA_FOURCC_NV12, VA_RT_FORMAT_YUV420)),
+        DRM_FORMAT_XRGB2101010 => Ok((VA_FOURCC_X2R10G10B10, VA_RT_FORMAT_RGB32_10)),
+        DRM_FORMAT_ARGB2101010 => Ok((VA_FOURCC_A2R10G10B10, VA_RT_FORMAT_RGB32_10)),
         DRM_FORMAT_P010 => Ok((VA_FOURCC_P010, VA_RT_FORMAT_YUV420_10)),
         other => Err(EncodeError::Unsupported(format!(
             "unsupported DRM fourcc 0x{other:08x}"
@@ -447,7 +460,7 @@ impl VaapiHevcEncoder {
                     8u8,
                     1u8,
                 ),
-                PixelFormat::P010 => (
+                PixelFormat::P010 | PixelFormat::Hdr10 => (
                     VAProfile_VAProfileHEVCMain10,
                     VA_RT_FORMAT_YUV420_10,
                     VA_FOURCC_P010,
@@ -466,6 +479,9 @@ impl VaapiHevcEncoder {
             level_idc: HevcHeaderParams::choose_level_idc(coded_width, coded_height, config.fps),
             fps: config.fps.max(1),
             pic_init_qp: PIC_INIT_QP,
+            hdr: config.pixel_format.is_hdr().then(|| {
+                HdrMetadata::for_peak(HDR_PEAK_NITS.load(std::sync::atomic::Ordering::Relaxed))
+            }),
         };
         let packed_vps = pack_vps(&header_params);
         let packed_sps = pack_sps(&header_params);
@@ -745,6 +761,21 @@ impl VaapiHevcEncoder {
             filter_flags: VA_FILTER_SCALING_DEFAULT | VA_SRC_BT709,
             ..Default::default()
         };
+        if self.header_params.hdr.is_some() {
+            // The compositor already rendered BT.2020 + PQ RGB: only the YCbCr
+            // matrix changes (BT.2020 non-constant luminance, limited range).
+            // Tag the input identically so the driver doesn't apply a
+            // transfer/gamut conversion (Mesa does when they differ).
+            vpp_param.surface_color_standard = _VAProcColorStandardType_VAProcColorStandardBT2020;
+            vpp_param.input_color_properties.colour_primaries = 9;
+            vpp_param.input_color_properties.transfer_characteristics = 16;
+            vpp_param.output_color_standard = _VAProcColorStandardType_VAProcColorStandardBT2020;
+            vpp_param.filter_flags = VA_FILTER_SCALING_DEFAULT;
+            vpp_param.output_color_properties.color_range = VA_SOURCE_RANGE_REDUCED as u8;
+            vpp_param.output_color_properties.colour_primaries = 9;
+            vpp_param.output_color_properties.transfer_characteristics = 16;
+            vpp_param.output_color_properties.matrix_coefficients = 9;
+        }
 
         let buf = create_buffer_with_data(
             self.va.dpy,
@@ -1222,6 +1253,10 @@ impl VideoEncoder for VaapiHevcEncoder {
             self.current_qp = (self.current_qp + step).clamp(16.0, 51.0);
         }
         self.frame_idx = self.frame_idx.wrapping_add(1);
+        let data = match (&self.header_params.hdr, is_idr) {
+            (Some(meta), true) => insert_before_first_vcl(&data, &pack_hdr_sei(meta)),
+            _ => data,
+        };
 
         Ok(EncodedFrame {
             frame_id,
@@ -1270,6 +1305,7 @@ struct GbmSlot {
 /// test pattern (moving bar + center reticle + bottom subtitle strip) for testing
 /// the zero-copy VAAPI pipeline without per-frame CPU allocation/painting spikes.
 pub struct GbmTestPatternSource {
+    fourcc: u32,
     _drm_file: File,
     gbm: *mut gbm_device,
     slots: Vec<GbmSlot>,
@@ -1282,6 +1318,13 @@ unsafe impl Send for GbmTestPatternSource {}
 
 impl GbmTestPatternSource {
     pub fn new(drm_device: &Path, width: u32, height: u32) -> Result<Self, EncodeError> {
+        Self::with_format(drm_device, width, height, false)
+    }
+
+    /// Like [`Self::new`], but `ten_bit` allocates `XRGB2101010` buffers (the
+    /// compositor's HDR10 format) with the same pattern at 10-bit precision.
+    pub fn with_format(drm_device: &Path, width: u32, height: u32, ten_bit: bool) -> Result<Self, EncodeError> {
+        let fourcc = if ten_bit { DRM_FORMAT_XRGB2101010 } else { DRM_FORMAT_XRGB8888 };
         let drm_file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1304,7 +1347,7 @@ impl GbmTestPatternSource {
                     gbm,
                     width,
                     height,
-                    DRM_FORMAT_XRGB8888,
+                    fourcc,
                     &linear_mod,
                     1,
                 )
@@ -1315,7 +1358,7 @@ impl GbmTestPatternSource {
                         gbm,
                         width,
                         height,
-                        DRM_FORMAT_XRGB8888,
+                        fourcc,
                         gbm_bo_flags_GBM_BO_USE_RENDERING | gbm_bo_flags_GBM_BO_USE_LINEAR,
                     )
                 };
@@ -1391,7 +1434,11 @@ impl GbmTestPatternSource {
                         g = 240;
                         b = 240;
                     }
-                    *px = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+                    *px = if ten_bit {
+                        0xC000_0000 | ((r * 1023 / 255) << 20) | ((g * 1023 / 255) << 10) | (b * 1023 / 255)
+                    } else {
+                        0xFF00_0000 | (r << 16) | (g << 8) | b
+                    };
                 }
             }
 
@@ -1414,6 +1461,7 @@ impl GbmTestPatternSource {
         }
 
         Ok(Self {
+            fourcc,
             _drm_file: drm_file,
             gbm,
             slots,
@@ -1435,7 +1483,7 @@ impl GbmTestPatternSource {
         Ok(DmaBufFrame::new(
             self.width,
             self.height,
-            DRM_FORMAT_XRGB8888,
+            self.fourcc,
             slot.modifier,
             vec![DmaBufPlane {
                 fd: unsafe { OwnedFd::from_raw_fd(fd_raw) },

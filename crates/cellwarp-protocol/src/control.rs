@@ -233,7 +233,15 @@ pub struct SessionInfo {
     /// `0` = it ends on disconnect, `u32::MAX` = until `EndSession` / host shutdown.
     pub linger_secs: u32,
     pub app: AppStatus,
+    /// v3: whether the host can stream HDR10 ([`crate::video::PixelFormat::Hdr10`]).
+    /// `None` is encoded as an absent trailing byte, which is what the host
+    /// sends to v1/v2 clients (their decoders reject trailing bytes); decoders
+    /// read an absent byte as `None`.
+    pub hdr_capable: Option<bool>,
 }
+
+/// First protocol version whose [`SessionInfo`] may carry `hdr_capable`.
+pub const SESSION_INFO_HDR_MIN_VERSION: u8 = 3;
 
 /// Control messages exchanged over the reliable bidirectional QUIC control stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -676,6 +684,9 @@ impl ControlMessage {
                 payload.push(u8::from(info.can_launch_apps));
                 payload.extend_from_slice(&info.linger_secs.to_le_bytes());
                 encode_app_status(&info.app, &mut payload)?;
+                if let Some(hdr) = info.hdr_capable {
+                    payload.push(u8::from(hdr));
+                }
                 TYPE_SESSION_INFO
             }
             Self::ListApps => TYPE_LIST_APPS,
@@ -858,6 +869,11 @@ impl ControlMessage {
                 can_launch_apps: read_u8(payload, &mut off)? != 0,
                 linger_secs: read_u32(payload, &mut off)?,
                 app: decode_app_status(payload, &mut off)?,
+                hdr_capable: if off < payload.len() {
+                    Some(read_u8(payload, &mut off)? != 0)
+                } else {
+                    None
+                },
             }),
             TYPE_LIST_APPS => Self::ListApps,
             TYPE_APP_LIST => {
@@ -1009,6 +1025,18 @@ mod tests {
                     exit_code: 0,
                     message: String::new(),
                 },
+                hdr_capable: None,
+            }),
+            ControlMessage::SessionInfo(SessionInfo {
+                resumed: false,
+                can_launch_apps: true,
+                linger_secs: 0,
+                app: AppStatus::default(),
+                hdr_capable: Some(true),
+            }),
+            ControlMessage::VideoOffer(VideoStreamConfig {
+                pixel_format: PixelFormat::Hdr10,
+                ..Default::default()
             }),
             ControlMessage::ListApps,
             ControlMessage::AppList(vec![

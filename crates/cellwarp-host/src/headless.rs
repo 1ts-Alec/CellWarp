@@ -233,6 +233,18 @@ impl HeadlessSession {
         self.compositor.status()
     }
 
+    /// Whether the compositor can produce HDR10 output.
+    pub fn hdr_capable(&self) -> bool {
+        self.compositor.hdr_capable()
+    }
+
+    /// Switch the virtual output between SDR and HDR10; returns the applied HDR state.
+    pub fn set_color_mode(&mut self, hdr: bool, sdr_white_nits: f32, peak_nits: f32) -> Result<bool> {
+        self.compositor
+            .set_color_mode(hdr, sdr_white_nits, peak_nits)
+            .map_err(|e| anyhow::anyhow!("failed to switch virtual output colour mode: {e}"))
+    }
+
     /// Reconfigure the virtual output (mid-session resolution change).
     pub fn set_mode(&mut self, mode: VirtualOutputMode) -> Result<AppliedMode> {
         let applied = self
